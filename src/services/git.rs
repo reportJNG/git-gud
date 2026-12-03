@@ -444,3 +444,368 @@ mod status_tests {
         assert_eq!(operation_in_progress(dir.path()), Some("merge"));
     }
 }
+
+// ───────────────────────────── repository inspection ─────────────────────────────
+
+/// Resolve the repository that contains `cwd`.
+pub fn repo_info(cwd: &Path) -> Result<RepoInfo> {
+    let out = run_git(
+        cwd,
+        &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        None,
+        &[],
+    )?;
+    if !out.success() {
+        if out.stderr.to_lowercase().contains("not a git repository") {
+            return Err(WorkError::NotARepo);
+        }
+        return Err(WorkError::Git {
+            cmd: "rev-parse --show-toplevel".to_string(),
+            code: out.code,
+            stderr: out.stderr,
+        });
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut lines = text.lines();
+    match (lines.next(), lines.next()) {
+        (Some(root), Some(git_dir)) => Ok(RepoInfo {
+            root: PathBuf::from(root.trim()),
+            git_dir: PathBuf::from(git_dir.trim()),
+        }),
+        _ => Err(WorkError::NotARepo),
+    }
+}
+
+/// `git status` for the whole repository, including every untracked file.
+pub fn status(root: &Path) -> Result<Status> {
+    let out = run_git_ok(
+        root,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+        ],
+        None,
+    )?;
+    parse_status_v2(&out.stdout)
+}
+
+pub fn remotes(root: &Path) -> Result<Vec<String>> {
+    let out = run_git_ok(root, &["remote"], None)?;
+    Ok(out
+        .stdout_text()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
+/// Pick the remote to use: the configured one if it exists, else the only one, else stop.
+pub fn choose_remote(configured: &str, remotes: &[String]) -> Result<String> {
+    if remotes.is_empty() {
+        return Err(WorkError::NoRemote);
+    }
+    if remotes.iter().any(|r| r == configured) {
+        return Ok(configured.to_string());
+    }
+    if remotes.len() == 1 {
+        return Ok(remotes[0].clone());
+    }
+    Err(WorkError::Precondition(format!(
+        "the configured remote {configured:?} does not exist and there are several remotes ({}); run `work setup` to choose one",
+        remotes.join(", ")
+    )))
+}
+
+pub fn ref_exists(root: &Path, refname: &str) -> Result<bool> {
+    let out = run_git(root, &["show-ref", "--verify", "--quiet", refname], None, &[])?;
+    Ok(out.success())
+}
+
+/// A branch exists locally or as a remote-tracking branch of `remote`.
+pub fn branch_exists_anywhere(root: &Path, remote: &str, name: &str) -> Result<bool> {
+    Ok(ref_exists(root, &format!("refs/heads/{name}"))?
+        || ref_exists(root, &format!("refs/remotes/{remote}/{name}"))?)
+}
+
+/// `Some(sha)` when `rev` resolves to a commit.
+pub fn rev_parse_opt(root: &Path, rev: &str) -> Result<Option<String>> {
+    let spec = format!("{rev}^{{commit}}");
+    let out = run_git(root, &["rev-parse", "--verify", "--quiet", &spec], None, &[])?;
+    Ok(if out.success() {
+        Some(out.stdout_text())
+    } else {
+        None
+    })
+}
+
+/// `git config --get <key>`; `None` when unset.
+pub fn config_get(root: &Path, key: &str) -> Result<Option<String>> {
+    let out = run_git(root, &["config", "--get", key], None, &[])?;
+    Ok(if out.success() && !out.stdout_text().is_empty() {
+        Some(out.stdout_text())
+    } else {
+        None
+    })
+}
+
+/// Whether Git can work out who the commit author is (user.name / user.email).
+pub fn identity_available(root: &Path) -> Result<bool> {
+    let out = run_git(root, &["var", "GIT_AUTHOR_IDENT"], None, &[])?;
+    Ok(out.success())
+}
+
+/// `refs/remotes/<remote>/HEAD` → `Some("main")`.
+pub fn remote_head_branch(root: &Path, remote: &str) -> Result<Option<String>> {
+    let target = format!("refs/remotes/{remote}/HEAD");
+    let out = run_git(
+        root,
+        &["symbolic-ref", "--quiet", "--short", &target],
+        None,
+        &[],
+    )?;
+    if !out.success() {
+        return Ok(None);
+    }
+    let text = out.stdout_text();
+    let prefix = format!("{remote}/");
+    Ok(Some(text.strip_prefix(&prefix).unwrap_or(&text).to_string()))
+}
+
+// ───────────────────────────── base branch detection ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseSource {
+    Configured,
+    RemoteHead,
+    Main,
+    Master,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BaseDetection {
+    Found { name: String, source: BaseSource },
+    /// Both `main` and `master` exist and nothing else decides: never guess.
+    Ambiguous,
+    NotFound,
+}
+
+pub struct BaseFacts<'a> {
+    pub configured: Option<&'a str>,
+    pub configured_exists: bool,
+    pub remote_head: Option<&'a str>,
+    pub main_exists: bool,
+    pub master_exists: bool,
+}
+
+/// Decision order: configured (if it exists) → remote HEAD → exactly one of main/master.
+pub fn choose_base(f: &BaseFacts) -> BaseDetection {
+    if let Some(c) = f.configured {
+        if f.configured_exists {
+            return BaseDetection::Found {
+                name: c.to_string(),
+                source: BaseSource::Configured,
+            };
+        }
+    }
+    if let Some(h) = f.remote_head {
+        return BaseDetection::Found {
+            name: h.to_string(),
+            source: BaseSource::RemoteHead,
+        };
+    }
+    match (f.main_exists, f.master_exists) {
+        (true, false) => BaseDetection::Found {
+            name: "main".to_string(),
+            source: BaseSource::Main,
+        },
+        (false, true) => BaseDetection::Found {
+            name: "master".to_string(),
+            source: BaseSource::Master,
+        },
+        (true, true) => BaseDetection::Ambiguous,
+        (false, false) => BaseDetection::NotFound,
+    }
+}
+
+/// Gather the facts from the repository and decide. The flag says a configured base branch was set
+/// but does not exist in this repository (so the caller can warn that it was ignored).
+pub fn detect_base(
+    root: &Path,
+    remote: &str,
+    configured: Option<&str>,
+) -> Result<(BaseDetection, bool)> {
+    let configured_exists = match configured {
+        Some(c) => branch_exists_anywhere(root, remote, c)?,
+        None => false,
+    };
+    let remote_head = remote_head_branch(root, remote)?;
+    let main_exists = branch_exists_anywhere(root, remote, "main")?;
+    let master_exists = branch_exists_anywhere(root, remote, "master")?;
+    let detection = choose_base(&BaseFacts {
+        configured,
+        configured_exists,
+        remote_head: remote_head.as_deref(),
+        main_exists,
+        master_exists,
+    });
+    let configured_missing = configured.is_some() && !configured_exists;
+    Ok((detection, configured_missing))
+}
+
+/// Turn a detection into a name or a clear stop.
+pub fn require_base(detection: BaseDetection) -> Result<String> {
+    match detection {
+        BaseDetection::Found { name, .. } => Ok(name),
+        BaseDetection::Ambiguous => Err(WorkError::Precondition(
+            "cannot tell the base branch: both `main` and `master` exist and the remote has no default branch set; set it with `work setup`".to_string(),
+        )),
+        BaseDetection::NotFound => Err(WorkError::Precondition(
+            "cannot determine the base branch (no remote default, no `main`, no `master`); set it with `work setup`".to_string(),
+        )),
+    }
+}
+
+// ───────────────────────────── branch names ─────────────────────────────
+
+/// Cheap checks that run before asking Git, so odd input never reaches a Git argument.
+pub fn precheck_branch_name(name: &str) -> std::result::Result<(), String> {
+    if name.is_empty() {
+        Err("the branch name is empty".to_string())
+    } else if name.starts_with('-') {
+        Err("a branch name must not start with '-'".to_string())
+    } else if name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        Err("a branch name must not contain spaces or control characters".to_string())
+    } else if name.contains("@{") || name == "@" {
+        Err("a branch name must not contain '@{' or be '@'".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// Git's own branch-name validation (`git check-ref-format --branch`). Works outside a repository.
+pub fn check_ref_format_branch(cwd: &Path, name: &str) -> Result<bool> {
+    if precheck_branch_name(name).is_err() {
+        return Ok(false);
+    }
+    let out = run_git(cwd, &["check-ref-format", "--branch", name], None, &[])?;
+    Ok(out.success())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteBranchCheck {
+    Exists,
+    Missing,
+    /// Could not be checked (offline, authentication needed, ...); carries Git's message.
+    Unknown(String),
+}
+
+/// Ask the remote whether `refs/heads/<name>` exists. Never prompts for credentials.
+pub fn remote_branch_exists(root: &Path, remote: &str, name: &str) -> Result<RemoteBranchCheck> {
+    let target = format!("refs/heads/{name}");
+    let out = run_git(
+        root,
+        &["ls-remote", "--exit-code", "--heads", remote, &target],
+        None,
+        &[("GIT_TERMINAL_PROMPT", "0")],
+    )?;
+    Ok(match out.code {
+        0 => RemoteBranchCheck::Exists,
+        2 => RemoteBranchCheck::Missing,
+        _ => RemoteBranchCheck::Unknown(if out.stderr.is_empty() {
+            format!("git ls-remote exited with {}", out.code)
+        } else {
+            out.stderr
+        }),
+    })
+}
+
+#[cfg(test)]
+mod inspect_tests {
+    use super::*;
+
+    fn facts<'a>(
+        configured: Option<&'a str>,
+        configured_exists: bool,
+        remote_head: Option<&'a str>,
+        main_exists: bool,
+        master_exists: bool,
+    ) -> BaseFacts<'a> {
+        BaseFacts {
+            configured,
+            configured_exists,
+            remote_head,
+            main_exists,
+            master_exists,
+        }
+    }
+
+    fn found(name: &str, source: BaseSource) -> BaseDetection {
+        BaseDetection::Found {
+            name: name.to_string(),
+            source,
+        }
+    }
+
+    #[test]
+    fn base_detection_order() {
+        assert_eq!(
+            choose_base(&facts(Some("develop"), true, Some("main"), true, true)),
+            found("develop", BaseSource::Configured)
+        );
+        // configured but missing in this repo → falls through
+        assert_eq!(
+            choose_base(&facts(Some("develop"), false, Some("trunk"), false, false)),
+            found("trunk", BaseSource::RemoteHead)
+        );
+        assert_eq!(
+            choose_base(&facts(None, false, None, true, false)),
+            found("main", BaseSource::Main)
+        );
+        assert_eq!(
+            choose_base(&facts(None, false, None, false, true)),
+            found("master", BaseSource::Master)
+        );
+    }
+
+    #[test]
+    fn base_detection_never_guesses() {
+        assert_eq!(
+            choose_base(&facts(None, false, None, true, true)),
+            BaseDetection::Ambiguous
+        );
+        assert_eq!(
+            choose_base(&facts(None, false, None, false, false)),
+            BaseDetection::NotFound
+        );
+        assert!(require_base(BaseDetection::Ambiguous).is_err());
+        assert!(require_base(BaseDetection::NotFound).is_err());
+        assert_eq!(
+            require_base(found("main", BaseSource::Main)).unwrap(),
+            "main"
+        );
+    }
+
+    #[test]
+    fn remote_choice() {
+        let one = vec!["upstream".to_string()];
+        let two = vec!["origin".to_string(), "fork".to_string()];
+        assert!(matches!(choose_remote("origin", &[]), Err(WorkError::NoRemote)));
+        assert_eq!(choose_remote("origin", &two).unwrap(), "origin");
+        assert_eq!(choose_remote("origin", &one).unwrap(), "upstream");
+        assert!(choose_remote("gone", &two).is_err());
+    }
+
+    #[test]
+    fn branch_name_prechecks() {
+        assert!(precheck_branch_name("feature/x-1").is_ok());
+        assert!(precheck_branch_name("").is_err());
+        assert!(precheck_branch_name("-rf").is_err());
+        assert!(precheck_branch_name("has space").is_err());
+        assert!(precheck_branch_name("a@{u}").is_err());
+        assert!(precheck_branch_name("@").is_err());
+        assert!(precheck_branch_name("tab\there").is_err());
+    }
+}
