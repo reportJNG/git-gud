@@ -3,3 +3,4 @@
 //! Services return data or errors and never prompt the user.
 
 pub mod git;
+pub mod agy_events;

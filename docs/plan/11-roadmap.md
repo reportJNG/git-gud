@@ -38,7 +38,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 
 ## Phase 3 — Agy runner and `work agent`
 
-- [ ] **3.1** `feat(agy): add stream-json event parsing, denial detection and outcome evaluation` — `services/agy_events.rs`
+- [x] **3.1** `feat(agy): add stream-json event parsing, denial detection and outcome evaluation` — `services/agy_events.rs`
 - [ ] **3.2** `feat(agy): add global pre-prompt, prompt composition, argv and user event` — `prompts/global_pre_prompt.md`, `services/agy_runner.rs` (pure part)
 - [ ] **3.3** `feat(sessions): add session store, status, retention and UTC time` — `services/sessions.rs`
 - [ ] **3.4** `feat(clipboard): add honest clipboard copy for Windows and Linux` — `services/clipboard.rs`
