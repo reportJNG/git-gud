@@ -4,6 +4,8 @@
 > **Module:** `src/scripts/rebase.rs` · **Prompt:** `src/prompts/rebase.md` (embedded with `include_str!`) · **Uses:** `services::git`, `services::runner` (the **same** runner as `work agent`), `ui`
 >
 > This is **not** a second AI integration. It builds one prompt and calls `runner::run`.
+>
+> **Revised 2026-12-03:** the no-comments/no-reviews and no-destructive-git rules are enforced through **Agy permission rules** (05 §3) in addition to the prompt; Agy runs with `--mode accept-edits` over stream-json; preflight shows rule-set status.
 
 ## 1. Flow
 
@@ -15,6 +17,11 @@ Branch:      fdz-120-fix-player-data  (HEAD 9f8e7d6)
 Push remote: origin  (upstream origin/fdz-120-fix-player-data)
 Base:        origin/main  (from PR #482)
 PR:          https://github.com/OWNER/fantasy-api/pull/482  (open)
+
+Agy permission rules (global Agy settings):
+  ✓ no-github-writes     present
+  ✓ no-destructive-git   present
+  ✓ rebase-git-allow     present
 
 Agy will:
   1. fetch origin
@@ -40,6 +47,9 @@ Agy will:
 | Push remote | `branch.<b>.remote` from the upstream | no upstream → stop: "can't identify the PR branch confidently; push it once with `work ship`" |
 | Base branch | see §3 | unresolved → stop |
 | On the base branch | `branch == base` | stop |
+| Agy rule sets | `agy_policy::status()` — read-only parse of Agy's global settings (05 §3.2) | not stopped, but: `no-github-writes` or `no-destructive-git` missing → `! ... missing: the prohibition is prompt-only for this run`; `rebase-git-allow` missing → `! Agy will likely be soft-denied when it runs git`. Either case → confirmation defaults to **No** and suggests `work setup`. Settings unreadable/malformed → shown as "unknown", same default. |
+
+`--yes` never skips the confirmation when a rule set is missing (a safety stop, not a convenience prompt).
 
 ## 3. Base / PR discovery
 
@@ -77,7 +87,7 @@ git merge-base --is-ancestor <base_remote>/<base> HEAD → actually on top of ba
 Shown in the Agy window and saved in `status.json`:
 
 ```text
-Agy exit:            0 (completed)
+Agy:                 exit 0, result SUCCESS, 0 denied actions
 Branch:              fdz-120-fix-player-data   HEAD 1a2b3c4 (was 9f8e7d6)
 Rebase in progress:  no
 Working tree:        clean
@@ -85,7 +95,7 @@ On top of origin/main: yes
 Pushed:              yes (origin/fdz-120-fix-player-data == HEAD)
 ```
 
-Any `no` while exit code is 0 → `! Agy reported success but the repository is not in the expected state` and the session is marked `failed`. Exit ≠ 0 → never "rebase completed".
+Any `no` while Agy reported `SUCCESS` → `! Agy reported success but the repository is not in the expected state` and the session is marked `failed`. Denied actions are listed above the report (05 §5.5). Agy failure/interruption → never "rebase completed".
 
 ## 6. Draft of `src/prompts/rebase.md`
 
@@ -114,7 +124,9 @@ WORK CLI collected these facts; confirm them before changing anything:
    `git restore .`, or deleting branches. Never use `git push --force`; if a force update is
    required, use `git push --force-with-lease` only.
 4. Allowed commands: Git commands needed to inspect, fetch, rebase, resolve conflicts and push
-   this branch, plus read-only pull-request metadata lookup if needed.
+   this branch. You do not need GitHub CLI or GitHub API access; all pull-request facts are above.
+5. If a command is denied by your permissions, do not try to achieve the same effect another way.
+   Stop, leave the repository recoverable, and report which action was denied.
 
 ## Steps
 
@@ -143,10 +155,18 @@ Do not post this summary anywhere — it is returned to the terminal and clipboa
 
 Note `git rebase --abort` in step 7 is the one recovery command allowed: it restores the pre-rebase state, discards nothing the user had (tree was verified clean), and is the spec's "leave the repository recoverable".
 
-## 7. Honest limitation (goes into README verbatim)
+## 7. Enforcement layers and honest limits (goes into README)
 
-> The no-comments and no-tests rules are **instructions in a prompt, not a permission boundary**. If Agy has tools or credentials that can post comments or run commands, it could technically ignore them. For hard enforcement, run Agy with a permission/tool configuration or a GitHub identity that lacks comment/review permissions. WORK CLI itself never calls any GitHub write API.
+| Layer | What it stops | Strength |
+|---|---|---|
+| WORK code | WORK never calls a GitHub write API; the only `gh` argv in the codebase is `pr view --json …` | Hard (our code) |
+| Agy deny rules `no-github-writes` | `gh pr/issue comment/review/edit/…`, all `gh api`, command lines targeting `api.github.com`, browser subagent on github.com, `mcp(github/*)` | Agy's permission system — deny applies in every mode (13 §3) |
+| Agy deny rules `no-destructive-git` | `push --force`/`-f`/`+refspec`, `reset --hard`, `clean`, `checkout -- .`, `restore .`, `branch -D`, `stash` | Agy's permission system |
+| `--mode accept-edits` + only `git` allowed | Test/build/lint/install commands are soft-denied in headless mode | Agy's permission system (unless the user allowed those commands elsewhere) |
+| Prompt hard rules | Everything above, plus intent ("don't work around denials") | Instruction only |
+
+README wording (verbatim): *"WORK installs Agy deny rules that block the known ways to post PR comments or reviews, but they are pattern rules, not a sandbox: a tool or MCP server under a different name, or a command shape the patterns don't match, may not be covered, and Agy ignores rules it cannot parse. For the strongest guarantee, also run Agy with a GitHub identity/token that has no permission to comment or review. WORK itself never calls any GitHub write API."*
 
 ## 8. Tests to write
 
-Preflight matrix (detached, dirty, untracked-only, in-progress, no upstream, on base); `gh` JSON parsing (open/merged/fork/mismatched head) with fixture strings; base fallback; template fill; post-check evaluation from synthetic states (pushed/not pushed, still rebasing, not on base).
+Preflight matrix (detached, dirty, untracked-only, in-progress, no upstream, on base, rule sets present/missing/unknown, `--yes` with missing rules still asks); `gh` JSON parsing (open/merged/fork/mismatched head) with fixture strings; base fallback; template fill; post-check evaluation from synthetic states (pushed/not pushed, still rebasing, not on base, SUCCESS with denials); argv includes `--mode accept-edits`.
