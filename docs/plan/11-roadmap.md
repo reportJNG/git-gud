@@ -20,7 +20,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 
 ## Phase 1 — Foundation
 
-- [ ] **1.1** `chore: scaffold the git-gud crate with lib and work binary` — `Cargo.toml` (no lockfile), `LICENSE`, `.gitignore` entries
+- [x] **1.1** `chore: scaffold the git-gud crate with lib and work binary` — `Cargo.toml` (no lockfile), `LICENSE`, `.gitignore` entries
 - [ ] **1.2** `feat(cli): add clap command tree with hidden worker` — `cli.rs`
 - [ ] **1.3** `feat(core): add typed errors, exit codes and terminal ui helpers` — `errors.rs`, `ui.rs`
 - [ ] **1.4** `feat(core): add paths and atomic file writes` — `paths.rs`
