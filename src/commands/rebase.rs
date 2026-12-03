@@ -8,7 +8,16 @@
 //! (`services::agy_runner`), exactly like `work agent`. WORK itself never writes to GitHub; the only
 //! GitHub access is the read-only `gh pr view` in `services::github`.
 
-use crate::errors::{Result, WorkError};
+use std::path::{Path, PathBuf};
+
+use crate::cli::RebaseArgs;
+use crate::config::Config;
+use crate::errors::{io_err, Result, WorkError};
+use crate::services::agy_runner::{self, RunHandle, RunRequest};
+use crate::services::git::{self, RebaseExpect};
+use crate::services::github::{self, PrLookup, PullRequest};
+use crate::services::sessions::{Origin, SessionState};
+use crate::ui::{self, Prompter, StdinPrompter};
 
 /// The task template. The runner prepends the global pre-prompt.
 pub const REBASE_TEMPLATE: &str = include_str!("../prompts/rebase.md");
@@ -74,6 +83,385 @@ pub fn build_task(facts: &RebaseFacts) -> Result<String> {
             ("PR_URL", &pr),
         ],
     )
+}
+
+// ───────────────────────────── preflight ─────────────────────────────
+
+/// What the read-only preflight found out about the repository.
+#[derive(Debug, Clone)]
+pub struct Preflight {
+    pub root: PathBuf,
+    pub branch: String,
+    pub head: String,
+    /// Remote and branch name the current branch pushes to (from its upstream configuration).
+    pub push_remote: String,
+    pub upstream_branch: String,
+    pub untracked: Vec<String>,
+}
+
+/// Everything that must be true before Agy is allowed near the repository. Read-only.
+pub fn inspect(cwd: &Path) -> Result<Preflight> {
+    let repo = git::repo_info(cwd)?;
+    let st = git::status(&repo.root)?;
+    let branch = st.branch().map(str::to_string).ok_or(WorkError::DetachedHead)?;
+    let head = st.oid.clone().ok_or_else(|| {
+        WorkError::Precondition("this repository has no commits yet; there is nothing to rebase".to_string())
+    })?;
+    if let Some(op) = git::operation_in_progress(&repo.git_dir) {
+        return Err(WorkError::Precondition(format!(
+            "a {op} is already in progress; finish or abort it first"
+        )));
+    }
+    if st.has_tracked_changes() {
+        return Err(WorkError::Precondition(
+            "there are uncommitted, staged or unmerged changes. Commit or stash them yourself first: WORK never stashes or discards your work."
+                .to_string(),
+        ));
+    }
+    let remote = git::config_get(&repo.root, &format!("branch.{branch}.remote"))?;
+    let merge = git::config_get(&repo.root, &format!("branch.{branch}.merge"))?;
+    let (Some(push_remote), Some(merge)) = (remote, merge) else {
+        return Err(WorkError::Precondition(format!(
+            "branch {branch} has no upstream, so WORK cannot tell which branch the pull request uses. Push it first (for example with `work ship`)."
+        )));
+    };
+    if push_remote == "." {
+        return Err(WorkError::Precondition(format!(
+            "branch {branch} tracks a local branch, not a remote one"
+        )));
+    }
+    let upstream_branch = merge.strip_prefix("refs/heads/").unwrap_or(&merge).to_string();
+    Ok(Preflight {
+        root: repo.root,
+        branch,
+        head,
+        push_remote,
+        upstream_branch,
+        untracked: st.untracked().iter().map(|e| e.path.clone()).collect(),
+    })
+}
+
+/// Which remote holds the base branch.
+pub fn choose_base_remote(
+    cross_repository: bool,
+    flag: Option<&str>,
+    push_remote: &str,
+    remotes: &[String],
+) -> Result<String> {
+    if let Some(chosen) = flag {
+        return if remotes.iter().any(|r| r == chosen) {
+            Ok(chosen.to_string())
+        } else {
+            Err(WorkError::Invalid(format!(
+                "--base-remote {chosen:?} is not a remote of this repository ({})",
+                remotes.join(", ")
+            )))
+        };
+    }
+    if cross_repository {
+        return if remotes.iter().any(|r| r == "upstream") {
+            Ok("upstream".to_string())
+        } else {
+            Err(WorkError::Precondition(
+                "this pull request comes from a fork. Add a remote called `upstream` for the base repository, or pass --base-remote <remote>."
+                    .to_string(),
+            ))
+        };
+    }
+    Ok(push_remote.to_string())
+}
+
+/// The pull request must be open and must belong to the branch we are about to update.
+pub fn validate_pr(pr: &PullRequest, upstream_branch: &str) -> Result<()> {
+    if pr.state != "OPEN" {
+        return Err(WorkError::Precondition(format!(
+            "pull request #{} is {}; there is nothing to update",
+            pr.number, pr.state
+        )));
+    }
+    if pr.head_branch != upstream_branch {
+        return Err(WorkError::Precondition(format!(
+            "pull request #{} is for branch {:?}, but this branch pushes to {:?}; WORK is not confident which one to update",
+            pr.number, pr.head_branch, upstream_branch
+        )));
+    }
+    Ok(())
+}
+
+pub fn check_not_base(branch: &str, base_branch: &str) -> Result<()> {
+    if branch == base_branch || branch == "main" || branch == "master" {
+        return Err(WorkError::Precondition(format!(
+            "you are on {branch}, which is a base branch; check out your feature branch first"
+        )));
+    }
+    Ok(())
+}
+
+struct BaseChoice {
+    branch: String,
+    remote: String,
+    pr: Option<PullRequest>,
+    /// Confirmed by a pull request or by `--base` (otherwise the user must confirm).
+    confirmed: bool,
+}
+
+fn resolve_base(
+    args: &RebaseArgs,
+    cfg: &Config,
+    pre: &Preflight,
+    remotes: &[String],
+    lookup: &dyn Fn(&Path) -> PrLookup,
+) -> Result<BaseChoice> {
+    if let Some(base) = &args.base {
+        git::precheck_branch_name(base).map_err(WorkError::Invalid)?;
+        let remote = choose_base_remote(false, args.base_remote.as_deref(), &pre.push_remote, remotes)?;
+        return Ok(BaseChoice {
+            branch: base.clone(),
+            remote,
+            pr: None,
+            confirmed: true,
+        });
+    }
+    match lookup(&pre.root) {
+        PrLookup::Found(pr) => {
+            validate_pr(&pr, &pre.upstream_branch)?;
+            let remote = choose_base_remote(
+                pr.cross_repository,
+                args.base_remote.as_deref(),
+                &pre.push_remote,
+                remotes,
+            )?;
+            Ok(BaseChoice {
+                branch: pr.base_branch.clone(),
+                remote,
+                pr: Some(pr),
+                confirmed: true,
+            })
+        }
+        PrLookup::NotAvailable(why) => {
+            ui::warn(&format!(
+                "No pull request information ({why}); using the configured or detected base branch."
+            ));
+            let (detection, configured_missing) =
+                git::detect_base(&pre.root, &pre.push_remote, cfg.git.base_branch.as_deref())?;
+            if configured_missing {
+                ui::warn("The configured base branch does not exist in this repository; ignoring it.");
+            }
+            let branch = git::require_base(detection)?;
+            let remote = choose_base_remote(false, args.base_remote.as_deref(), &pre.push_remote, remotes)?;
+            Ok(BaseChoice {
+                branch,
+                remote,
+                pr: None,
+                confirmed: false,
+            })
+        }
+    }
+}
+
+fn fetch_remote(root: &Path, remote: &str) -> Result<()> {
+    let code = git::fetch(root, remote)?;
+    if code != 0 {
+        return Err(WorkError::Failed(format!(
+            "`git fetch {remote}` failed (exit {code}); nothing was changed"
+        )));
+    }
+    Ok(())
+}
+
+// ───────────────────────────── the command ─────────────────────────────
+
+/// Handler for `work rebase`.
+pub fn main(args: RebaseArgs, cfg: &Config) -> Result<u8> {
+    let cwd = std::env::current_dir().map_err(io_err("reading the current directory"))?;
+    let mut prompter = StdinPrompter;
+    run(&args, cfg, &cwd, &mut prompter, &github::view_current_pr)
+}
+
+pub fn run(
+    args: &RebaseArgs,
+    cfg: &Config,
+    cwd: &Path,
+    prompter: &mut dyn Prompter,
+    lookup: &dyn Fn(&Path) -> PrLookup,
+) -> Result<u8> {
+    ui::heading("rebase");
+    let agy = agy_runner::locate(cfg)?;
+    let pre = inspect(cwd)?;
+
+    ui::info(&format!("Repository:  {}", pre.root.display()));
+    ui::info(&format!("Branch:      {}  (HEAD {})", pre.branch, git::short_sha(&pre.head)));
+    ui::info(&format!("Agy:         {}", agy.display()));
+    if !pre.untracked.is_empty() {
+        ui::warn(&format!("{} untracked file(s) are present; Agy may see them:", pre.untracked.len()));
+        for p in pre.untracked.iter().take(10) {
+            ui::info(&format!("  {p}"));
+        }
+        if pre.untracked.len() > 10 {
+            ui::info(&format!("  ... and {} more", pre.untracked.len() - 10));
+        }
+    }
+    ui::blank();
+
+    // Fetch first: the base and the push target must be current before anything is decided.
+    fetch_remote(&pre.root, &pre.push_remote)?;
+    let remotes = git::remotes(&pre.root)?;
+    let base = resolve_base(args, cfg, &pre, &remotes, lookup)?;
+    if base.remote != pre.push_remote {
+        fetch_remote(&pre.root, &base.remote)?;
+    }
+    check_not_base(&pre.branch, &base.branch)?;
+
+    let base_ref = format!("refs/remotes/{}/{}", base.remote, base.branch);
+    if git::rev_parse_opt(&pre.root, &base_ref)?.is_none() {
+        return Err(WorkError::Precondition(format!(
+            "{}/{} was not found after fetching; check the base branch name",
+            base.remote, base.branch
+        )));
+    }
+    let upstream_ref = format!("refs/remotes/{}/{}", pre.push_remote, pre.upstream_branch);
+    let Some(upstream_sha) = git::rev_parse_opt(&pre.root, &upstream_ref)? else {
+        return Err(WorkError::Precondition(format!(
+            "{}/{} was not found after fetching; push the branch first (for example with `work ship`)",
+            pre.push_remote, pre.upstream_branch
+        )));
+    };
+    if git::is_ancestor(&pre.root, &base_ref, "HEAD")? {
+        ui::info(&format!(
+            "{} already contains {}/{}; there is nothing to rebase.",
+            pre.branch, base.remote, base.branch
+        ));
+        return Ok(0);
+    }
+
+    ui::info(&format!(
+        "Push target: {}/{}  (at {})",
+        pre.push_remote,
+        pre.upstream_branch,
+        git::short_sha(&upstream_sha)
+    ));
+    match &base.pr {
+        Some(pr) => {
+            ui::info(&format!("Base:        {}/{}  (from pull request #{})", base.remote, base.branch, pr.number));
+            ui::info(&format!("PR:          {}  ({})", pr.url, pr.state.to_lowercase()));
+        }
+        None => {
+            ui::info(&format!("Base:        {}/{}", base.remote, base.branch));
+            ui::info("PR:          not identified");
+        }
+    }
+    ui::blank();
+    ui::info("Agy will fetch, rebase the branch onto the base, resolve conflicts, and update the push target with");
+    ui::info("--force-with-lease pinned to the commit shown above. It is told not to run tests or builds and not");
+    ui::info("to post any pull-request comment or review. Agy uses YOUR Agy permissions: if git commands are not");
+    ui::info("allowed there, Agy will be refused and WORK will report the run as incomplete or failed.");
+    ui::blank();
+
+    let must_ask = !base.confirmed;
+    if must_ask {
+        ui::warn("The base branch was not confirmed by a pull request; please check it above.");
+    }
+    if !(args.yes && !must_ask) && !prompter.confirm("Launch Agy?", false)? {
+        return Err(WorkError::Cancelled);
+    }
+
+    let facts = RebaseFacts {
+        repo_path: pre.root.to_string_lossy().to_string(),
+        branch: pre.branch.clone(),
+        head_sha: pre.head.clone(),
+        push_remote: pre.push_remote.clone(),
+        upstream_branch: pre.upstream_branch.clone(),
+        upstream_sha,
+        base_remote: base.remote.clone(),
+        base_branch: base.branch.clone(),
+        pr_url: base.pr.as_ref().map(|p| p.url.clone()),
+    };
+    let task = build_task(&facts)?;
+    let mode = args.terminal.unwrap_or(cfg.agy.terminal_mode);
+    let copy = cfg.agy.copy_output && !args.no_copy;
+    let handle = agy_runner::run(
+        RunRequest {
+            task,
+            cwd: pre.root.clone(),
+            title: "WORK rebase".to_string(),
+            origin: Origin::Rebase,
+            copy_output: copy,
+            terminal_mode: mode,
+            post_check: Some(RebaseExpect {
+                branch: pre.branch,
+                push_remote: pre.push_remote,
+                upstream_branch: pre.upstream_branch,
+                base_remote: base.remote,
+                base_branch: base.branch,
+                head_before: pre.head,
+            }),
+        },
+        cfg,
+        prompter,
+    )?;
+
+    match handle {
+        RunHandle::Launched { session_id, dir } => {
+            ui::ok(&format!("Agy started in a new window (session {session_id})"));
+            ui::info("When it finishes, the window shows a read-only check of the real Git state.");
+            ui::info(&format!("Session folder: {}", dir.display()));
+            Ok(0)
+        }
+        RunHandle::Finished {
+            state, exit_code, dir, ..
+        } => {
+            if state != SessionState::Completed {
+                ui::info(&format!("Session folder: {}", dir.display()));
+            }
+            Ok(exit_code)
+        }
+    }
+}
+
+#[cfg(test)]
+mod flow_tests {
+    use super::*;
+
+    fn pr(state: &str, head: &str, cross: bool) -> PullRequest {
+        PullRequest {
+            number: 7,
+            url: "https://github.com/o/r/pull/7".into(),
+            state: state.into(),
+            base_branch: "main".into(),
+            head_branch: head.into(),
+            cross_repository: cross,
+        }
+    }
+
+    fn remotes(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn base_remote_choice() {
+        let r = remotes(&["origin", "upstream"]);
+        assert_eq!(choose_base_remote(false, None, "origin", &r).unwrap(), "origin");
+        assert_eq!(choose_base_remote(true, None, "origin", &r).unwrap(), "upstream");
+        assert_eq!(choose_base_remote(true, Some("origin"), "origin", &r).unwrap(), "origin");
+        assert!(choose_base_remote(true, None, "origin", &remotes(&["origin"])).is_err());
+        assert!(choose_base_remote(false, Some("nope"), "origin", &r).is_err());
+    }
+
+    #[test]
+    fn only_an_open_pull_request_for_this_branch_is_accepted() {
+        assert!(validate_pr(&pr("OPEN", "feat", false), "feat").is_ok());
+        assert!(validate_pr(&pr("MERGED", "feat", false), "feat").unwrap_err().to_string().contains("MERGED"));
+        assert!(validate_pr(&pr("CLOSED", "feat", false), "feat").is_err());
+        assert!(validate_pr(&pr("OPEN", "other", false), "feat").unwrap_err().to_string().contains("not confident"));
+    }
+
+    #[test]
+    fn base_branches_are_refused() {
+        assert!(check_not_base("main", "main").is_err());
+        assert!(check_not_base("master", "develop").is_err());
+        assert!(check_not_base("develop", "develop").is_err());
+        assert!(check_not_base("feature/x", "main").is_ok());
+    }
 }
 
 #[cfg(test)]

@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use clap::{CommandFactory, Parser};
 
 use git_gud::cli::{Cli, Command};
-use git_gud::commands::{agent, ship, workspace};
-use git_gud::errors::{Result, WorkError};
+use git_gud::commands::{agent, rebase, ship, workspace};
+use git_gud::errors::Result;
 use git_gud::{config, setup, ui, worker};
 
 fn main() -> ExitCode {
@@ -34,14 +34,6 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Agent(args) => agent::main(args, &config::load()?),
         Command::Worker(args) => worker::main(args),
         Command::Workspace(args) => workspace::main(args, &config::load()?),
-        Command::Rebase(_) => {
-            Err(not_available_yet())
-        }
+        Command::Rebase(args) => rebase::main(args, &config::load()?),
     }
-}
-
-fn not_available_yet() -> WorkError {
-    WorkError::Failed(
-        "this command is not available in this build yet (see docs/plan/11-roadmap.md)".to_string(),
-    )
 }
