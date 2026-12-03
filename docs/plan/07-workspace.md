@@ -99,7 +99,7 @@ pub struct Source { pub clone_url: String, pub branch: Option<String>, pub repo_
 3. Each result is printed as it happens with its exact destination.
 4. A failed clone does **not** stop the others and is **never** rolled back; Git itself removes the directory of a clone it failed to create. Summary at the end lists failures. Exit 4 if any failed.
 
-## 6. Speed: local-reuse cloning (deviation D7, default on)
+## 6. Speed: local-reuse cloning (deviation D7 — owner-approved default, 2026-12-03)
 
 Naïve plan: W workspaces × B branches network clones. Ours: **B network clones**.
 
