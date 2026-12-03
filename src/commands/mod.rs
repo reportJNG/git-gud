@@ -2,5 +2,6 @@
 //! Nothing else lives in this directory (see docs/plan/02-architecture.md).
 
 pub mod agent;
+pub mod rebase;
 pub mod ship;
 pub mod workspace;
