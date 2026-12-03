@@ -17,6 +17,12 @@ path = "src/lib.rs"
 name = "work"
 path = "src/main.rs"
 
+# Test-only stand-in for Agy. It is an example, so `cargo install` never installs it and the
+# release workflow never packages it.
+[[example]]
+name = "fake_agy"
+path = "tests/support/fake_agy.rs"
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
