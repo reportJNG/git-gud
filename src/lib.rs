@@ -10,3 +10,4 @@ pub mod config;
 pub mod cli;
 pub mod setup;
 pub mod services;
+pub mod commands;
