@@ -2,7 +2,7 @@
 
 **Decision:** Implement WORK CLI in **Rust** (stable toolchain, edition 2021), shipped as one native binary named `work` (`work.exe` on Windows).
 
-**Status:** Accepted for planning. Owner may veto before Phase 1 starts.
+**Status:** Accepted — approved by the owner on 2026-12-03.
 
 ---
 
@@ -40,9 +40,9 @@ Rule from the spec, kept: *do not add a library to wrap a few lines of std.* Tar
 | `rich` | `console` (styling) + `dialoguer` (Input / Confirm / Select) | Small, no TUI takeover, line-based prompts, works in PowerShell/cmd. |
 | `platformdirs` | `directories` (`ProjectDirs`) | Correct config/cache/data dirs on Windows + Linux. |
 | `pyperclip` | `arboard` (+ `wl-copy`/`xclip`/`xsel` on Linux, see 05) | Native clipboard on Windows; X11/Wayland on Linux. |
-| `json` | `serde` + `serde_json` | Config + session files. |
+| `json` | `serde` + `serde_json` (feature `preserve_order`) | Config, session files, stream-json events, and editing Agy settings without reordering the user's keys. |
 | `shutil.which` | `which` | Honors `PATHEXT` on Windows. |
-| — | `strip-ansi-escapes` | Clean clipboard text (spec 6.7). |
+| — | `strip-ansi-escapes` | Removes any escape sequences from the copied response (spec 6.7). |
 | — | `ctrlc` (feature `termination`) | Clean Ctrl+C / SIGTERM / SIGHUP handling in the worker. |
 | — | `thiserror` | Typed, user-readable errors. |
 | — | `percent-encoding` | Decode `%2F` etc. in GitHub branch URLs. |
@@ -87,5 +87,10 @@ strip = true
 | D7 | `git clone --branch b --single-branch <url>` for every destination | Clone each branch once from the network, then clone the other workspaces from that local copy and reset `origin` to the real URL. `--no-reuse` restores literal spec behaviour | W×B → B network clones; local clones hard-link objects (near-instant, little disk). |
 | D8 | Distribution name unspecified | Crate/package `git-gud`, binary `work` | Matches the GitHub repo. |
 | D9 | Clipboard via pyperclip | On Linux prefer `wl-copy` / `xclip` / `xsel` when present | X11/Wayland clipboard content disappears when the owning process exits; these tools keep serving it. |
+| D10 | `agy --print "<prompt>"` | `agy --input-format stream-json --output-format stream-json --disable-slash-commands --add-dir <cwd>`, with the prompt sent as one JSON event on stdin | Owner-approved 2026-12-03. Documented Agy headless mode with no argv size limits, no Windows `.cmd` quoting risk, a structured result and status, and live events (13 §2). |
+| D11 | Prompt-only no-comments rule | WORK defines Agy permission rule sets and installs them only through `work setup` with explicit consent. `rebase` checks they are present before launching. | Owner-approved. Enforces the rule through Agy's own permission system where possible (05 §3). |
+| D12 | No CI | Tag-triggered GitHub Actions workflow that builds Windows and Linux binaries into a **draft** release | Owner-approved. Nothing is published without the owner clicking Publish (09 §5). |
+
+Status of open choices: **Rust approved** (2026-12-03). **Local-reuse cloning (D7) approved as the default**; `--no-reuse` stays.
 
 Everything not listed here follows the spec exactly.
