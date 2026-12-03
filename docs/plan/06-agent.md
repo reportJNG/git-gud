@@ -31,7 +31,7 @@ Prompt: 2 lines, 104 chars — "Explain why PlayerService.sync drops updates whe
    2. `--prompt-file <path>` (read as UTF-8; invalid UTF-8 → error, never lossy)
    3. stdin when it is **not** a TTY (`git diff | work agent`)
    4. interactive multi-line entry (terminator `.` line or EOF)
-3. Empty/whitespace-only prompt → error. Otherwise the prompt is kept **byte-for-byte**; no hidden instructions are added (spec 6.4.3).
+3. Empty/whitespace-only prompt → error; over 1 MiB → error (sanity cap). Otherwise the prompt is kept **byte-for-byte**: no hidden instructions are added (spec 6.4.3). It reaches Agy as the `content` of one stream-json `user` event on stdin, never on a command line, and `--disable-slash-commands` keeps a leading `/` literal (05 §2).
 4. Working directory: `--cwd` if given; else `git rev-parse --show-toplevel` if inside a repo; else the current directory.
 5. Preview: line count, char count, first ~60 chars (never echo a long prompt back).
 6. Confirm (default Yes — sending a prompt is non-destructive). Skipped when the prompt came from `--prompt`, `--prompt-file` or a pipe, because the user already stated intent and a pipe has no TTY to answer on.
@@ -47,3 +47,7 @@ Spawning Agy, opening terminals, session files, clipboard, polling — all in th
 ## 4. Tests to write
 
 Prompt source precedence; terminator parsing (`.` vs `..` vs ` .`); exactness (trailing newline handling is documented: the final newline before `.` is not part of the prompt; inner newlines are); cwd selection; preview truncation on char boundaries (no panics on multi-byte UTF-8).
+
+## 5. Permissions (revised 2026-12-03)
+
+`work agent` pins no `--mode`, so the user's own Agy settings decide what Agy may do. Headless mode cannot ask for approval (13 §1). Anything those settings don't allow is soft-denied, and the worker lists each denial after the response. WORK never passes `--dangerously-skip-permissions`. The global deny rule sets from `work setup` (`no-github-writes`, `no-destructive-git`) also apply to `work agent` runs when installed.
