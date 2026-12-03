@@ -21,10 +21,10 @@ Global: `--help`, `--version`, `--no-color` (same as `NO_COLOR=1`).
 | Command | Flags | Notes |
 |---|---|---|
 | `ship` | `-b, --branch <name>` · `-m, --message <msg>` · `-y, --yes` | Flags pre-answer prompts. `--yes` skips only the final confirmation, never safety stops. |
-| `agent` | `-p, --prompt <text>` · `-f, --prompt-file <path>` · `--terminal <new\|current\|auto>` · `--no-copy` · `--cwd <dir>` | Piped stdin is accepted as the prompt when no flag is given and stdin is not a TTY. |
+| `agent` | `-p, --prompt <text>` (WORK flag; the prompt still reaches Agy over stdin, never argv) · `-f, --prompt-file <path>` · `--terminal <new\|current\|auto>` · `--no-copy` · `--cwd <dir>` | Piped stdin is accepted as the prompt when no flag is given and stdin is not a TTY. |
 | `workspace` | `--parent <dir>` · `--no-reuse` · `-y, --yes` | Everything else is interactive (spec flow). `--no-reuse` = literal network clone per destination. |
 | `rebase` | `--base <branch>` · `--remote <name>` · `--terminal <...>` · `--no-copy` · `-y, --yes` | `--base` skips PR/config detection. |
-| `setup` | `--show` · `--reset` | `--show` prints the config path and values. `--reset` backs up then recreates. |
+| `setup` | `--show` · `--reset` | `--show` prints the config path, values, and which Agy rule sets are present. `--reset` backs up then recreates WORK's config (never Agy's). |
 
 Keep the flag list this small. New flags need a concrete user story.
 
@@ -44,7 +44,20 @@ Config file: C:\Users\me\AppData\Roaming\work-cli\config\config.json
 ? Keep how many recent Agy sessions? [10]:
 
 ✓ Saved.
+
+Agy permission rules  (Agy settings: C:\Users\me\.gemini\antigravity-cli\settings.json)
+Global Agy rules apply to ALL your Agy sessions, not only WORK.
+  no-github-writes    missing   blocks gh comment/review/edit, gh api, api.github.com, github MCP
+  no-destructive-git  missing   blocks push --force, reset --hard, clean, stash, ...
+  rebase-git-allow    missing   allows git commands (needed by `work rebase` in headless mode)
+? Add no-github-writes deny rules? (Y/n)          ← rules printed in full before asking
+? Add no-destructive-git deny rules? (Y/n)
+? Add rebase-git-allow allow rule? (y/N)
+✓ Backed up settings.json → settings.json.work-backup-1764790215123
+✓ Added 13 rules (existing rules untouched)
 ```
+
+Agy rule-set step (05 §3.2): each set asked separately; deny sets default Yes, the allow set defaults **No**; nothing is written without a Yes; backup + merge-only + atomic write; a malformed Agy settings file is never touched. Re-running setup only offers sets that are missing.
 
 Rules (spec §9):
 - Agy path: accept empty (use `PATH` lookup at runtime) or an absolute path that exists and is a file. Never run it. Never offer another agent.
