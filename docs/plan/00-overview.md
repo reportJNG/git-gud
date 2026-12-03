@@ -2,7 +2,7 @@
 
 > **Project:** git-gud (ships the `work` command — "WORK CLI")
 > **Source contract:** [`docs/spec/WORK_CLI_SPEC.md`](../spec/WORK_CLI_SPEC.md)
-> **Status:** Planning. No code exists yet.
+> **Status:** Planning — approved by the owner 2026-12-03 with corrections (see [14](14-planning-corrections.md)). No code exists yet.
 
 ## What we are building
 
@@ -11,7 +11,7 @@ One tiny, native, cross-platform (Windows + Linux) command-line tool named `work
 | Command | Name | One line |
 |---|---|---|
 | `work ship` | Ship Git Changes | Branch if needed → stage all → commit → push. One confirmation. |
-| `work agent` | Run Agy Prompt | Send a prompt to `agy --print` in a separate terminal, capture output, copy to clipboard. |
+| `work agent` | Run Agy Prompt | Send a prompt to Agy (headless stream-json) in a separate terminal, capture the result, copy it to the clipboard. |
 | `work workspace` | Create Branch Workspaces | Create N named directories and clone M branches into each. |
 | `work rebase` | Rebase and Update PR | Built-in prompt sent through the **same** Agy Runner: rebase, resolve, push with lease. No comments, no tests. |
 
@@ -23,7 +23,7 @@ The spec says Python 3.11 + Typer + Rich + pipx. The owner's #1 requirement is *
 
 - ~1–3 ms startup instead of ~150–400 ms for a Typer/Rich Python CLI.
 - No Python, no pipx, no virtualenv on the user's machine — just one `work` / `work.exe` file.
-- Everything else in the spec (four scripts, Agy-only, terminal safety, no GUI/server/DB/telemetry, safety rules) is kept **unchanged**.
+- Everything else in the spec (four scripts, Agy-only, terminal safety, no GUI/server/DB/telemetry, safety rules) is kept **unchanged**, except the owner-approved deviations D10–D12 (stream-json transport, Agy permission rule sets, draft-only release builds).
 
 Full reasoning and every spec mapping is in [01-tech-decision.md](01-tech-decision.md).
 
@@ -43,7 +43,9 @@ Full reasoning and every spec mapping is in [01-tech-decision.md](01-tech-decisi
 | 09 | [install-and-release](09-install-and-release.md) | Installers, build profile, updating, uninstalling, release binaries |
 | 10 | [quality-and-testing](10-quality-and-testing.md) | What gets tested, how, and the no-execution rule |
 | 11 | [roadmap](11-roadmap.md) | **Ordered implementation steps — one commit each** |
-| 12 | [risks-and-open-questions](12-risks-and-open-questions.md) | Unknowns to verify before/while building |
+| 12 | [risks-and-open-questions](12-risks-and-open-questions.md) | Corrected assumptions, risks, open questions, Phase 0 results |
+| 13 | [agy-facts](13-agy-facts.md) | Researched, sourced Agy facts every Agy decision must trace to |
+| 14 | [planning-corrections](14-planning-corrections.md) | Owner corrections of 2026-12-03 and where each is resolved |
 
 If you only read one implementation document, read **11-roadmap.md** — it is the executable checklist.
 
