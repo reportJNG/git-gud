@@ -1,0 +1,107 @@
+# 03 — CLI Surface, Setup and Configuration
+
+## 1. Command tree
+
+```text
+work
+├── ship        Ship Git Changes
+├── agent       Run Agy Prompt
+├── workspace   Create Branch Workspaces
+├── rebase      Rebase and Update PR
+├── setup       First-run configuration (not a feature script)
+└── __worker    (hidden) internal Agy worker — not shown in help
+```
+
+`work` with no subcommand prints compact help and exits 0. It never starts a workflow.
+
+## 2. Flags (v1)
+
+Global: `--help`, `--version`, `--no-color` (same as `NO_COLOR=1`).
+
+| Command | Flags | Notes |
+|---|---|---|
+| `ship` | `-b, --branch <name>` · `-m, --message <msg>` · `-y, --yes` | Flags pre-answer prompts. `--yes` skips only the final confirmation, never safety stops. |
+| `agent` | `-p, --prompt <text>` · `-f, --prompt-file <path>` · `--terminal <new\|current\|auto>` · `--no-copy` · `--cwd <dir>` | Piped stdin is accepted as the prompt when no flag is given and stdin is not a TTY. |
+| `workspace` | `--parent <dir>` · `--no-reuse` · `-y, --yes` | Everything else is interactive (spec flow). `--no-reuse` = literal network clone per destination. |
+| `rebase` | `--base <branch>` · `--remote <name>` · `--terminal <...>` · `--no-copy` · `-y, --yes` | `--base` skips PR/config detection. |
+| `setup` | `--show` · `--reset` | `--show` prints the config path and values. `--reset` backs up then recreates. |
+
+Keep the flag list this small. New flags need a concrete user story.
+
+## 3. `work setup` flow
+
+```text
+WORK / SETUP
+
+Config file: C:\Users\me\AppData\Roaming\work-cli\config\config.json
+
+? Agy executable [agy → C:\...\agy.exe]:          (Enter = keep PATH lookup)
+? Terminal for Agy runs (new / current / auto) [new]:
+? Copy Agy output to clipboard? [Y/n]:
+? Default Git remote [origin]:
+? Base branch [main]:                               (detected from current repo when possible)
+? Workspace parent directory [~/workspaces]:
+? Keep how many recent Agy sessions? [10]:
+
+✓ Saved.
+```
+
+Rules (spec §9):
+- Agy path: accept empty (use `PATH` lookup at runtime) or an absolute path that exists and is a file. Never run it. Never offer another agent.
+- Base branch: if run inside a repo, prefill from `refs/remotes/<remote>/HEAD`; else `main`.
+- No secrets asked, none stored.
+- `setup` is never auto-launched. Commands work with defaults when no config exists.
+
+## 4. Config file
+
+Location: `ProjectDirs::from("", "", "work-cli").config_dir()/config.json`
+
+| OS | Path |
+|---|---|
+| Windows | `%APPDATA%\work-cli\config\config.json` |
+| Linux | `$XDG_CONFIG_HOME/work-cli/config.json` (default `~/.config/work-cli/config.json`) |
+
+Schema v1 (identical to spec §9):
+
+```json
+{
+  "version": 1,
+  "agy": { "executable": "agy", "terminal_mode": "new", "copy_output": true },
+  "git": { "default_remote": "origin", "base_branch": "main" },
+  "workspace": { "base_directory": "~/workspaces" },
+  "sessions": { "retain": 10 }
+}
+```
+
+Rust:
+
+```rust
+#[derive(Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config { version: u32, agy: AgyCfg, git: GitCfg, workspace: WsCfg, sessions: SessCfg }
+```
+
+- `#[serde(default)]` → missing optional keys get safe defaults.
+- `deny_unknown_fields` → typos are surfaced, not ignored. No `agent_provider` key can ever exist.
+- Validation after parse: `terminal_mode ∈ {new,current,auto}`, `retain ∈ 1..=100`, remote name passes `git check-ref-format`-style rules, executable is `agy`/empty or an absolute path.
+- `base_branch` in config is a **fallback**; the current repo's `origin/HEAD` wins when it exists (spec 5.5 "prefer configured base branch" — see open question Q6 in 12).
+
+### Malformed config
+
+1. Copy it to `config.json.bad-<unix-ms>` (never delete).
+2. Print the parse error with line/column.
+3. Interactive: ask "Recreate with defaults? [y/N]". Non-interactive: fail with exit 3 and the backup path.
+
+### Atomic write (shared helper `safety::atomic_write`)
+
+Write `config.json.tmp-<pid>` in the same directory → `flush` + `sync_all` → `rename` over the target (on Windows Rust's `fs::rename` uses `MoveFileExW(REPLACE_EXISTING)`). Used for config and session `status.json`.
+
+## 5. Other paths
+
+| Purpose | Source | Example (Linux) |
+|---|---|---|
+| Sessions | `cache_dir()/sessions/` | `~/.cache/work-cli/sessions/` |
+| Log (opt-in) | `data_local_dir()/work.log` | `~/.local/share/work-cli/work.log` |
+| Windows cache | `%LOCALAPPDATA%\work-cli\cache\sessions\` | |
+
+Directories are created only when first needed. Nothing is ever written into the user's repositories.
