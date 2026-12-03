@@ -238,6 +238,375 @@ pub fn parse_source(input: &str) -> Parsed<Source> {
     parse_scp_like(input)
 }
 
+// ───────────────────────────── names and destinations ─────────────────────────────
+
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::paths;
+
+/// Upper bound for the number of workspaces and for the number of branches.
+pub const MAX_COUNT: usize = 50;
+/// More clones than this get an extra "large plan" line in the preview.
+pub const LARGE_PLAN: usize = 25;
+
+const WINDOWS_RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn is_forbidden_char(c: char) -> bool {
+    matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+}
+
+/// A workspace or destination name must be one portable path segment. The same rules apply on every
+/// OS so a workspace folder can be synced or shared between Windows and Linux.
+pub fn validate_segment(name: &str) -> Parsed<()> {
+    if name.is_empty() {
+        return Err("the name is empty".to_string());
+    }
+    if name.len() > 255 {
+        return Err("the name is longer than 255 bytes".to_string());
+    }
+    if name == "." || name == ".." {
+        return Err(format!("{name:?} is not allowed"));
+    }
+    if let Some(bad) = name.chars().find(|c| is_forbidden_char(*c)) {
+        return Err(format!(
+            "the name must not contain {:?} (no path separators, drive letters, wildcards or control characters)",
+            bad
+        ));
+    }
+    if name.trim() != name {
+        return Err("the name must not start or end with a space".to_string());
+    }
+    if name.ends_with('.') {
+        return Err("the name must not end with a dot".to_string());
+    }
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if WINDOWS_RESERVED.contains(&stem.as_str()) {
+        return Err(format!("{name:?} is a reserved device name on Windows"));
+    }
+    Ok(())
+}
+
+fn sanitize_part(part: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in part.chars() {
+        let c = if is_forbidden_char(c) || c.is_whitespace() { '-' } else { c };
+        if c == '-' {
+            if !last_dash {
+                out.push('-');
+            }
+            last_dash = true;
+        } else {
+            out.push(c);
+            last_dash = false;
+        }
+    }
+    out.trim_matches('-').trim_end_matches(['.', ' ']).to_string()
+}
+
+/// `<repo>--<branch>` with `/` and other unsafe characters turned into `-`.
+pub fn destination_name(repo_name: &str, branch: &str) -> String {
+    let repo = sanitize_part(repo_name);
+    let branch = sanitize_part(branch);
+    format!(
+        "{}--{}",
+        if repo.is_empty() { "repo" } else { &repo },
+        if branch.is_empty() { "branch" } else { &branch }
+    )
+}
+
+/// A whole number from `1` to `max`.
+pub fn parse_count(input: &str, max: usize) -> Parsed<usize> {
+    match input.trim().parse::<usize>() {
+        Ok(n) if (1..=max).contains(&n) => Ok(n),
+        _ => Err(format!("enter a whole number from 1 to {max}")),
+    }
+}
+
+/// Expand `~`, make the path absolute against `cwd` and normalise `.`/`..` (it need not exist).
+pub fn resolve_parent(input: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
+    paths::absolute_normalized(&paths::expand_tilde_with(input.trim(), home), cwd)
+}
+
+// ───────────────────────────── plan ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneSpec {
+    pub clone_url: String,
+    pub branch: String,
+    /// Folder name inside every workspace, e.g. `fantasy-api--feature-x`.
+    pub dest_name: String,
+}
+
+/// What the user asked for: every clone goes into every workspace.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub parent: PathBuf,
+    pub workspaces: Vec<String>,
+    pub clones: Vec<CloneSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Conflict {
+    /// The workspace directory already exists (it may be reused; nothing inside is touched).
+    WorkspaceExists(String),
+    /// This destination already exists inside an existing workspace (it is never overwritten).
+    DestinationExists { workspace: String, dest: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub workspace: String,
+    pub clone_index: usize,
+    pub path: PathBuf,
+}
+
+/// The work that remains after conflicts were decided: directories to create and clones to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecPlan {
+    pub parent: PathBuf,
+    pub create_dirs: Vec<PathBuf>,
+    pub jobs: Vec<Job>,
+}
+
+/// Problems that make the plan impossible, found before anything is touched.
+pub fn duplicate_problems(plan: &Plan) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut seen = HashSet::new();
+    for name in &plan.workspaces {
+        if !seen.insert(name.to_lowercase()) {
+            problems.push(format!("the workspace name {name:?} is used twice (names are compared ignoring case)"));
+        }
+    }
+    let mut pairs = HashSet::new();
+    let mut dests = HashSet::new();
+    for c in &plan.clones {
+        if !pairs.insert((c.clone_url.to_lowercase(), c.branch.clone())) {
+            problems.push(format!("{} @ {} is listed twice", c.clone_url, c.branch));
+        }
+        if !dests.insert(c.dest_name.to_lowercase()) {
+            problems.push(format!("the destination folder {:?} is used twice", c.dest_name));
+        }
+    }
+    problems
+}
+
+fn meta(path: &Path) -> Parsed<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot inspect {}: {e}", path.display())),
+    }
+}
+
+/// Look at the file system and list everything that already exists. A path that exists but is
+/// not a plain directory (a file, a symlink) is a hard error: it is never reused or replaced.
+pub fn detect_conflicts(plan: &Plan) -> Parsed<Vec<Conflict>> {
+    if let Some(m) = meta(&plan.parent)? {
+        if !m.is_dir() {
+            return Err(format!("{} exists and is not a directory", plan.parent.display()));
+        }
+    }
+    let mut conflicts = Vec::new();
+    for ws in &plan.workspaces {
+        let ws_path = plan.parent.join(ws);
+        let Some(m) = meta(&ws_path)? else { continue };
+        if m.file_type().is_symlink() || !m.is_dir() {
+            return Err(format!(
+                "{} already exists and is not a plain directory; choose another workspace name",
+                ws_path.display()
+            ));
+        }
+        conflicts.push(Conflict::WorkspaceExists(ws.clone()));
+        for clone in &plan.clones {
+            if meta(&ws_path.join(&clone.dest_name))?.is_some() {
+                conflicts.push(Conflict::DestinationExists {
+                    workspace: ws.clone(),
+                    dest: clone.dest_name.clone(),
+                });
+            }
+        }
+    }
+    Ok(conflicts)
+}
+
+/// Directories still to create and clones still to make. Destinations that already exist are left
+/// out (they are never touched); the caller has already agreed to skip them.
+pub fn build_exec_plan(plan: &Plan) -> Parsed<ExecPlan> {
+    let mut create_dirs = Vec::new();
+    let mut jobs = Vec::new();
+    for ws in &plan.workspaces {
+        let ws_path = plan.parent.join(ws);
+        let ws_exists = meta(&ws_path)?.is_some();
+        if !ws_exists {
+            create_dirs.push(ws_path.clone());
+        }
+        for (index, clone) in plan.clones.iter().enumerate() {
+            let path = ws_path.join(&clone.dest_name);
+            if ws_exists && meta(&path)?.is_some() {
+                continue;
+            }
+            jobs.push(Job {
+                workspace: ws.clone(),
+                clone_index: index,
+                path,
+            });
+        }
+    }
+    Ok(ExecPlan {
+        parent: plan.parent.clone(),
+        create_dirs,
+        jobs,
+    })
+}
+
+/// `(network clones, local copies)` for the preview. With reuse, each branch is fetched once.
+pub fn clone_counts(exec: &ExecPlan, reuse: bool) -> (usize, usize) {
+    if !reuse {
+        return (exec.jobs.len(), 0);
+    }
+    let distinct: HashSet<usize> = exec.jobs.iter().map(|j| j.clone_index).collect();
+    (distinct.len(), exec.jobs.len() - distinct.len())
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn segment_rules() {
+        for good in ["fantasy-api", "a.b", "name with spaces inside", "日本語", "x--y", ".hidden"] {
+            assert!(validate_segment(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "", ".", "..", "a/b", "a\\b", "C:", "con", "CON", "con.txt", "NUL", "lpt1", "Com9.log",
+            "trailing.", "trailing ", " leading", "star*", "q?", "a|b", "a<b", "a\"b", "tab\there", "nul\0byte",
+        ] {
+            assert!(validate_segment(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_segment(&"x".repeat(256)).is_err());
+        assert!(validate_segment("console").is_ok());
+    }
+
+    #[test]
+    fn destination_names_are_safe_and_follow_repo_dash_dash_branch() {
+        assert_eq!(destination_name("fantasy-api", "fdz-120-player-fix"), "fantasy-api--fdz-120-player-fix");
+        assert_eq!(destination_name("repo", "feature/x"), "repo--feature-x");
+        assert_eq!(destination_name("repo", "a//b:c*d"), "repo--a-b-c-d");
+        assert_eq!(destination_name("repo", "dots."), "repo--dots");
+        assert_eq!(destination_name("", "///"), "repo--branch");
+        for (r, b) in [("repo", "feature/x"), ("r", "CON"), ("r", "a:b")] {
+            assert!(validate_segment(&destination_name(r, b)).is_ok());
+        }
+    }
+
+    #[test]
+    fn counts() {
+        assert_eq!(parse_count("2", 50), Ok(2));
+        assert_eq!(parse_count(" 50 ", 50), Ok(50));
+        for bad in ["0", "51", "-1", "two", "", "1.5"] {
+            assert!(parse_count(bad, 50).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parent_resolution() {
+        let home = PathBuf::from("/home/me");
+        let cwd = PathBuf::from("/work");
+        assert_eq!(resolve_parent("~/workspaces", &cwd, Some(&home)), PathBuf::from("/home/me/workspaces"));
+        assert_eq!(resolve_parent("a/../b", &cwd, Some(&home)), PathBuf::from("/work/b"));
+        assert_eq!(resolve_parent("/abs/./x", &cwd, Some(&home)), PathBuf::from("/abs/x"));
+    }
+
+    fn spec(url: &str, branch: &str, dest: &str) -> CloneSpec {
+        CloneSpec {
+            clone_url: url.to_string(),
+            branch: branch.to_string(),
+            dest_name: dest.to_string(),
+        }
+    }
+
+    fn plan(parent: &Path) -> Plan {
+        Plan {
+            parent: parent.to_path_buf(),
+            workspaces: vec!["one".to_string(), "two".to_string()],
+            clones: vec![
+                spec("https://github.com/o/r.git", "a", "r--a"),
+                spec("https://github.com/o/r.git", "b", "r--b"),
+            ],
+        }
+    }
+
+    #[test]
+    fn duplicates_are_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = plan(tmp.path());
+        assert!(duplicate_problems(&p).is_empty());
+        p.workspaces.push("ONE".to_string());
+        p.clones.push(spec("https://GITHUB.com/o/r.git", "a", "other"));
+        p.clones.push(spec("https://github.com/o/x.git", "c", "R--A"));
+        let problems = duplicate_problems(&p);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+    }
+
+    #[test]
+    fn a_fresh_parent_has_no_conflicts_and_everything_is_planned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = plan(&tmp.path().join("not-created-yet"));
+        assert!(detect_conflicts(&p).unwrap().is_empty());
+        let exec = build_exec_plan(&p).unwrap();
+        assert_eq!(exec.create_dirs.len(), 2);
+        assert_eq!(exec.jobs.len(), 4);
+        assert_eq!(clone_counts(&exec, true), (2, 2));
+        assert_eq!(clone_counts(&exec, false), (4, 0));
+    }
+
+    #[test]
+    fn existing_workspaces_and_destinations_are_found_and_skipped_not_touched() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("one").join("r--a")).unwrap();
+        fs::write(tmp.path().join("one").join("r--a").join("keep.txt"), "mine").unwrap();
+        let p = plan(tmp.path());
+
+        let conflicts = detect_conflicts(&p).unwrap();
+        assert_eq!(
+            conflicts,
+            vec![
+                Conflict::WorkspaceExists("one".to_string()),
+                Conflict::DestinationExists {
+                    workspace: "one".to_string(),
+                    dest: "r--a".to_string()
+                }
+            ]
+        );
+        let exec = build_exec_plan(&p).unwrap();
+        assert_eq!(exec.create_dirs, vec![tmp.path().join("two")]);
+        let targets: Vec<PathBuf> = exec.jobs.iter().map(|j| j.path.clone()).collect();
+        assert!(!targets.contains(&tmp.path().join("one").join("r--a")));
+        assert!(targets.contains(&tmp.path().join("one").join("r--b")));
+        assert_eq!(exec.jobs.len(), 3);
+        // nothing was modified by planning
+        assert_eq!(fs::read_to_string(tmp.path().join("one").join("r--a").join("keep.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_file_in_the_way_is_a_hard_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("one"), "i am a file").unwrap();
+        assert!(detect_conflicts(&plan(tmp.path())).is_err());
+
+        let parent_file = tmp.path().join("parent-file");
+        fs::write(&parent_file, "x").unwrap();
+        assert!(detect_conflicts(&plan(&parent_file)).is_err());
+    }
+}
+
 #[cfg(test)]
 mod source_tests {
     use super::*;
