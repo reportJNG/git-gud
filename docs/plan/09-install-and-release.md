@@ -24,7 +24,7 @@ console = "0.15"
 dialoguer = { version = "0.11", default-features = false }
 directories = "5"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 which = "6"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 strip-ansi-escapes = "0.2"
@@ -119,11 +119,79 @@ cargo uninstall git-gud          # source install
 
 Optional data removal (listed, never automatic): config dir and cache dir from 03 §4–5.
 
-## 5. Releases (Phase 8 — only when the owner says go)
+## 5. Release builds (owner-approved 2026-12-03 — draft only)
 
-Spec §14 says no CI unless the owner asks, so this is planned but not created in v1:
+The workflow file is written in roadmap Phase 8. **Only the owner** pushes a tag and publishes a release.
 
-- `.github/workflows/release.yml` triggered **only** by pushing a `v*` tag.
-- Matrix: `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-musl` (optionally `aarch64-unknown-linux-musl`).
-- `cargo build --release --locked --target …` → archive → `sha256sum` → attach to the GitHub Release.
-- Release notes come from `CHANGELOG.md`. No fake badges, no invented dates.
+Rules:
+- Trigger: `push` of a tag matching `v*`, and nothing else (no PR/push/schedule triggers).
+- No test, lint or format jobs: the owner asked only for release builds.
+- Output: a **draft** GitHub Release with binaries and checksums. It stays invisible to users until the owner reviews it and clicks **Publish**. The workflow never publishes.
+- Third-party actions pinned to full commit SHAs. `permissions: contents: write` only for the release job.
+- A guard step fails the run if the tag (`v0.1.0`) doesn't match `version` in `Cargo.toml`.
+
+`.github/workflows/release.yml` (plan draft):
+
+```yaml
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc,    exe: work.exe, pkg: zip }
+          - { os: ubuntu-latest,  target: x86_64-unknown-linux-musl, exe: work,     pkg: tar.gz }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@<pinned-sha>
+      - name: Check tag matches Cargo.toml version
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != v$v"; exit 1; }
+      - run: rustup target add ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package + checksum
+        shell: bash
+        run: |
+          name=work-${{ matrix.target }}
+          mkdir dist
+          cp target/${{ matrix.target }}/release/${{ matrix.exe }} README.md LICENSE dist/
+          if [ "${{ matrix.pkg }}" = zip ]; then (cd dist && 7z a ../$name.zip .); else tar -czf $name.tar.gz -C dist .; fi
+          sha256sum $name.${{ matrix.pkg }} > $name.${{ matrix.pkg }}.sha256
+      - uses: actions/upload-artifact@<pinned-sha>
+        with: { name: ${{ matrix.target }}, path: "work-${{ matrix.target }}.*" }
+
+  draft-release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@<pinned-sha>
+        with: { path: out, merge-multiple: true }
+      - name: Create DRAFT release (never published by CI)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md. Draft: review before publishing."
+```
+
+Owner release checklist (manual):
+1. Update `version` in `Cargo.toml` and the `CHANGELOG.md` entry; commit.
+2. `git tag v0.1.0 && git push origin v0.1.0` (owner only).
+3. Wait for the workflow, then download the draft's assets and try them on Windows and Linux.
+4. Click **Publish**. Only then does `/releases/latest/download/...` used by the `-Binary`/`--binary` installers work. Those installers do nothing useful before the first published release, and they say so.
+
+Optional later: `aarch64-unknown-linux-musl`, if the owner asks.
