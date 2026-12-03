@@ -32,6 +32,8 @@ A CLI like this spends its life doing three things: **start**, **spawn `git`/`ag
 
 ## 3. Crate selection (runtime)
 
+> **Final list is in 15 §2.** Dropped since this table was written: `dialoguer`, `console`, `strip-ansi-escapes`, `windows-sys`, `arboard` on Linux, serde_json `preserve_order`.
+
 Rule from the spec, kept: *do not add a library to wrap a few lines of std.* Target: **≤ 12 direct runtime dependencies.**
 
 | Spec (Python) | Rust replacement | Why |
@@ -88,8 +90,8 @@ strip = true
 | D8 | Distribution name unspecified | Crate/package `git-gud`, binary `work` | Matches the GitHub repo. |
 | D9 | Clipboard via pyperclip | On Linux prefer `wl-copy` / `xclip` / `xsel` when present | X11/Wayland clipboard content disappears when the owning process exits; these tools keep serving it. |
 | D10 | `agy --print "<prompt>"` | `agy --input-format stream-json --output-format stream-json --disable-slash-commands --add-dir <cwd>`, with the prompt sent as one JSON event on stdin | Owner-approved 2026-12-03. Documented Agy headless mode with no argv size limits, no Windows `.cmd` quoting risk, a structured result and status, and live events (13 §2). |
-| D11 | Prompt-only no-comments rule | WORK defines Agy permission rule sets and installs them only through `work setup` with explicit consent. `rebase` checks they are present before launching. | Owner-approved. Enforces the rule through Agy's own permission system where possible (05 §3). |
-| D12 | No CI | Tag-triggered GitHub Actions workflow that builds Windows and Linux binaries into a **draft** release | Owner-approved. Nothing is published without the owner clicking Publish (09 §5). |
+| D11 | Prompt-only no-comments rule | **Superseded by ADR-002 (15 F3–F5):** no Agy rule sets and no editing of Agy settings. A fixed `GLOBAL_PRE_PROMPT` is prepended to every task; WORK itself never calls a GitHub write API and verifies Git state itself. | Owner brief of the autonomous implementation: respect the user's Agy configuration. |
+| D12 | No CI | Tag-triggered GitHub Actions workflow builds Windows and Linux binaries into a **draft** release (never published by CI) | Owner-approved (09 §5). |
 
 Status of open choices: **Rust approved** (2026-12-03). **Local-reuse cloning (D7) approved as the default**; `--no-reuse` stays.
 
