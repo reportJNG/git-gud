@@ -1109,3 +1109,72 @@ pub struct RebaseExpect {
     pub base_branch: String,
     pub head_before: String,
 }
+
+// ───────────────────────────── cloning ─────────────────────────────
+
+/// Clone one branch from the network into `dest` (`dest` must not exist; Git creates it). The
+/// terminal stays attached so Git's progress and any credential prompt work; WORK never asks for,
+/// stores or prints credentials. Returns Git's exit code.
+pub fn clone_branch(url: &str, branch: &str, dest: &Path) -> Result<i32> {
+    precheck_branch_name(branch).map_err(WorkError::Invalid)?;
+    let dest_text = path_str(dest)?;
+    let cwd = dest.parent().ok_or_else(|| {
+        WorkError::Invalid(format!("{} has no parent directory", dest.display()))
+    })?;
+    run_git_inherit(
+        cwd,
+        &["clone", "--branch", branch, "--single-branch", "--", url, dest_text],
+    )
+}
+
+/// Make another working copy from an existing local clone (Git hard-links the objects where it can,
+/// so this is near-instant) and point `origin` at the real remote URL. The copy is an independent
+/// repository: it shares no files with `source` and does not depend on it afterwards.
+pub fn clone_local_copy(source: &Path, branch: &str, dest: &Path, real_url: &str) -> Result<()> {
+    precheck_branch_name(branch).map_err(WorkError::Invalid)?;
+    if real_url.starts_with('-') {
+        return Err(WorkError::Invalid(format!("{real_url:?} is not a valid repository URL")));
+    }
+    let source_text = path_str(source)?;
+    let dest_text = path_str(dest)?;
+    let cwd = dest.parent().ok_or_else(|| {
+        WorkError::Invalid(format!("{} has no parent directory", dest.display()))
+    })?;
+    run_git_ok(
+        cwd,
+        &["clone", "--quiet", "--branch", branch, "--single-branch", "--", source_text, dest_text],
+        None,
+    )?;
+    run_git_ok(dest, &["remote", "set-url", "origin", real_url], None)?;
+    Ok(())
+}
+
+/// What a clone looks like afterwards: the checked-out branch and the URL of `origin`.
+pub fn clone_summary(repo: &Path) -> Result<(Option<String>, Option<String>)> {
+    let head = run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"], None, &[])?;
+    let branch = if head.success() { Some(head.stdout_text()) } else { None };
+    Ok((branch, config_get(repo, "remote.origin.url")?))
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::*;
+
+    #[test]
+    fn unsafe_branch_names_are_rejected_before_git_is_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("x");
+        assert!(matches!(
+            clone_branch("https://example.com/r.git", "-bad", &dest),
+            Err(WorkError::Invalid(_))
+        ));
+        assert!(matches!(
+            clone_local_copy(tmp.path(), "has space", &dest, "https://example.com/r.git"),
+            Err(WorkError::Invalid(_))
+        ));
+        assert!(matches!(
+            clone_local_copy(tmp.path(), "main", &dest, "-oProxyCommand=x"),
+            Err(WorkError::Invalid(_))
+        ));
+    }
+}
