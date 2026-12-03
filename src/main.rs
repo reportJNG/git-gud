@@ -1,5 +1,44 @@
-//! Entry point of the `work` binary. Replaced by the real dispatcher in roadmap step 1.7.
+//! Entry point of the `work` binary: parse arguments, dispatch to a command handler, and map the
+//! result to a process exit code. No feature logic lives here.
 
-fn main() {
-    println!("work {}", env!("CARGO_PKG_VERSION"));
+use std::process::ExitCode;
+
+use clap::{CommandFactory, Parser};
+
+use git_gud::cli::{Cli, Command};
+use git_gud::errors::{Result, WorkError};
+use git_gud::{setup, ui};
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match dispatch(cli) {
+        Ok(code) => ExitCode::from(code),
+        Err(err) => {
+            ui::error(&err);
+            ExitCode::from(err.exit_code())
+        }
+    }
+}
+
+fn dispatch(cli: Cli) -> Result<u8> {
+    let Some(command) = cli.command else {
+        // `work` alone shows compact help and never starts a workflow.
+        let _ = Cli::command().print_help();
+        println!();
+        return Ok(0);
+    };
+    match command {
+        Command::Setup(args) => setup::main(args),
+        Command::Ship(_)
+        | Command::Agent(_)
+        | Command::Workspace(_)
+        | Command::Rebase(_)
+        | Command::Worker(_) => Err(not_available_yet()),
+    }
+}
+
+fn not_available_yet() -> WorkError {
+    WorkError::Failed(
+        "this command is not available in this build yet (see docs/plan/11-roadmap.md)".to_string(),
+    )
 }

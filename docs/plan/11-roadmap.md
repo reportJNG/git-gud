@@ -26,7 +26,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 - [x] **1.4** `feat(config): add validated atomic config with malformed-file backup` — `config.rs`
 - [x] **1.5** `feat(cli): add clap command tree with hidden worker` — `cli.rs` (after config, which defines `TerminalMode`)
 - [x] **1.6** `feat(setup): add work setup, --show and --reset` — `setup.rs`
-- [ ] **1.7** `feat: add lib/main dispatch skeleton` — `lib.rs`, `main.rs`, `commands/mod.rs`, `services/mod.rs` (dispatch arms for the four commands and the worker return "not available in this build yet")
+- [x] **1.7** `feat: add main dispatch skeleton` — `main.rs` (arms for the four commands and the worker say "not available in this build yet" until their phases wire them; `commands/mod.rs` and `services/mod.rs` are created together with their first real member)
 
 ## Phase 2 — Git service and `work ship`
 
