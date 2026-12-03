@@ -11,10 +11,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::config::{self, Config};
-use crate::errors::{Result, WorkError};
+use crate::config::{self, Config, TerminalMode};
+use crate::errors::{io_err, Result, WorkError};
+use crate::paths;
+use crate::services::git::RebaseExpect;
+use crate::services::sessions::{self, Origin, Request, Session, SessionState, Status};
+use crate::services::terminal;
+use crate::ui::{self, Prompter};
+use crate::worker;
 
 /// Prepended to **every** Agy task. One source, no toggle, no config key.
 pub const GLOBAL_PRE_PROMPT: &str = include_str!("../prompts/global_pre_prompt.md");
@@ -168,9 +174,185 @@ pub fn describe_spawn_error(e: io::Error, exe: &Path) -> WorkError {
     }
 }
 
+// ───────────────────────────── running a task ─────────────────────────────
+
+/// How long the parent waits for the worker window to confirm that it started.
+const HANDSHAKE_SECONDS: u64 = 8;
+const HANDSHAKE_POLL_MS: u64 = 150;
+
+/// What a command asks the runner to do. `task` is the user's text (agent) or the filled rebase
+/// template (rebase); the runner always prepends the global pre-prompt.
+pub struct RunRequest {
+    pub task: String,
+    pub cwd: PathBuf,
+    pub title: String,
+    pub origin: Origin,
+    pub copy_output: bool,
+    pub terminal_mode: TerminalMode,
+    pub post_check: Option<RebaseExpect>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunHandle {
+    /// A separate window runs the session; the original terminal is free again.
+    Launched { session_id: String, dir: PathBuf },
+    /// The session ran in this terminal and is finished.
+    Finished {
+        session_id: String,
+        dir: PathBuf,
+        state: SessionState,
+        exit_code: u8,
+    },
+}
+
+fn build_request(session: &Session, req: &RunRequest, exe: &Path, prompt: String, wait_for_enter: bool) -> Request {
+    Request {
+        id: session.id.clone(),
+        created_at: sessions::now_string(),
+        origin: req.origin,
+        cwd: req.cwd.to_string_lossy().to_string(),
+        title: req.title.clone(),
+        copy_output: req.copy_output,
+        agy_exe: exe.to_string_lossy().to_string(),
+        prompt,
+        wait_for_enter,
+        post_check: req.post_check.clone(),
+    }
+}
+
+/// Poll `status.json` until the worker has left `pending`, or `timeout` passes.
+pub fn wait_for_start(session: &Session, timeout: Duration, poll: Duration) -> Result<Status> {
+    let started = Instant::now();
+    loop {
+        if let Ok(status) = sessions::read_status(session) {
+            if status.state != SessionState::Pending {
+                return Ok(status);
+            }
+        }
+        if started.elapsed() >= timeout {
+            return Err(WorkError::Failed(format!(
+                "Could not confirm that the worker started. Its folder is {}; if a window did open, its messages are in combined.log there.",
+                session.dir.display()
+            )));
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Run one Agy task through the single shared implementation.
+pub fn run(req: RunRequest, cfg: &Config, prompter: &mut dyn Prompter) -> Result<RunHandle> {
+    let exe = locate(cfg)?;
+    let prompt = compose_prompt(&req.task, &new_nonce());
+    check_prompt_size(&prompt)?;
+
+    let sessions_dir = paths::sessions_dir()?;
+    sessions::prune(&sessions_dir, cfg.sessions.retain)?;
+    let session = sessions::create(&sessions_dir)?;
+
+    // A window is tried first unless the mode is `current`.
+    if req.terminal_mode != TerminalMode::Current {
+        let work_exe = std::env::current_exe().map_err(io_err("finding the WORK executable"))?;
+        sessions::write_request(&session, &build_request(&session, &req, &exe, prompt.clone(), true))?;
+        sessions::write_status(&session, &Status::default())?;
+        match terminal::open_worker(&work_exe, &session.id, cfg.agy.terminal_executable.as_deref()) {
+            Ok(()) => {
+                let status = wait_for_start(
+                    &session,
+                    Duration::from_secs(HANDSHAKE_SECONDS),
+                    Duration::from_millis(HANDSHAKE_POLL_MS),
+                )?;
+                if status.state.is_final() {
+                    return Err(WorkError::Failed(format!(
+                        "the Agy window could not start the session: {}",
+                        status.message.unwrap_or_else(|| "see the window for details".to_string())
+                    )));
+                }
+                return Ok(RunHandle::Launched {
+                    session_id: session.id.clone(),
+                    dir: session.dir.clone(),
+                });
+            }
+            Err(unavailable) => {
+                let why = unavailable.message();
+                let _ = sessions::write_status(
+                    &session,
+                    &Status {
+                        state: SessionState::LaunchFailed,
+                        message: Some(why.clone()),
+                        ..Status::default()
+                    },
+                );
+                if req.terminal_mode == TerminalMode::Auto {
+                    ui::warn(&format!("Could not open a separate window: {why}."));
+                    if !prompter.confirm("Run Agy in this terminal instead?", false)? {
+                        return Err(WorkError::Cancelled);
+                    }
+                } else {
+                    return Err(WorkError::Precondition(format!(
+                        "{why}. Use `--terminal current` to run Agy in this terminal, or choose another mode with `work setup`."
+                    )));
+                }
+            }
+        }
+    }
+
+    // Same worker code, in this process, with no window to keep open.
+    sessions::write_request(&session, &build_request(&session, &req, &exe, prompt, false))?;
+    sessions::write_status(&session, &Status::default())?;
+    let finished = worker::run_session(&session, false)?;
+    Ok(RunHandle::Finished {
+        session_id: session.id,
+        dir: session.dir,
+        state: finished.state,
+        exit_code: finished.exit_code,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_for_start_returns_once_the_state_changes_and_times_out_otherwise() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session = sessions::create(tmp.path()).unwrap();
+        sessions::write_status(&session, &Status::default()).unwrap();
+
+        let err = wait_for_start(&session, Duration::from_millis(60), Duration::from_millis(10)).unwrap_err();
+        assert!(err.to_string().contains("Could not confirm"));
+
+        sessions::write_status(
+            &session,
+            &Status {
+                state: SessionState::Running,
+                ..Status::default()
+            },
+        )
+        .unwrap();
+        let ok = wait_for_start(&session, Duration::from_millis(60), Duration::from_millis(10)).unwrap();
+        assert_eq!(ok.state, SessionState::Running);
+    }
+
+    #[test]
+    fn the_session_request_keeps_the_composed_prompt_and_window_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session = sessions::create(tmp.path()).unwrap();
+        let req = RunRequest {
+            task: "do it".to_string(),
+            cwd: PathBuf::from("/repo"),
+            title: "WORK agent".to_string(),
+            origin: Origin::Agent,
+            copy_output: true,
+            terminal_mode: TerminalMode::New,
+            post_check: None,
+        };
+        let prompt = compose_prompt(&req.task, "0123456789abcdef");
+        let built = build_request(&session, &req, Path::new("/usr/bin/agy"), prompt.clone(), true);
+        assert!(built.prompt.starts_with(GLOBAL_PRE_PROMPT));
+        assert_eq!(built.prompt, prompt);
+        assert!(built.wait_for_enter);
+        assert_eq!(built.agy_exe, "/usr/bin/agy");
+    }
 
     #[test]
     fn argv_is_exactly_the_documented_stream_json_form() {
