@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to WORK CLI are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). No version has been released yet.
+
+## [Unreleased]
+
+> Everything below is **code-complete but owner-unverified**: it was written and reviewed by reading only. Nothing has been compiled, tested, installed or run. See [`docs/plan/16-owner-checklist.md`](docs/plan/16-owner-checklist.md).
+
+### Added
+
+- `work ship`: branch if needed, stage exactly what was previewed, show the staged result with warnings for secret-looking and generated files, ask for the commit message, one confirmation, commit (hooks run, message kept verbatim), push to an explicitly named branch, verify the push. Stops on a missing repository, detached HEAD, no commits, no remote, missing Git identity, a merge/rebase in progress, conflicts and an ambiguous base branch. Never force-pushes.
+- `work agent`: send a task (flag, file, pipe or interactive) to Agy in a separate terminal window, capture the structured result, copy it to the clipboard.
+- `work workspace`: create named workspaces and clone the selected branches into each; GitHub `/tree/<branch>` URLs (slashes preserved), HTTPS, `ssh://` and `user@host:path` sources; conflict detection that never overwrites; local-copy reuse by default with `--no-reuse`; partial-failure reporting.
+- `work rebase`: read-only preflight, base discovery from the pull request (`gh pr view`, read-only) with confirmation when it is not PR-confirmed, a built-in rebase task through the shared Agy runner, and an independent post-run check of the real Git state.
+- `work setup` (`--show`, `--reset`): WORK's own configuration with atomic writes and a backup of a malformed file. WORK never reads or edits Agy's settings.
+- One shared Agy runner: stream-json over stdin as the only transport (no `--print` fallback), a hidden session worker, session folders with raw logs and the response, outcome decided from the exit code, `result.status` and refused actions (`completed`, `incomplete`, `failed`, `interrupted`).
+- A fixed global pre-prompt prepended to every Agy task, with the user's task marked untrusted between random-token markers. It is an instruction, not a sandbox.
+- Clipboard support: Windows clipboard; Linux `wl-copy`, `xclip` or `xsel`. Never reports a copy that did not happen.
+- Windows (`scripts/install.ps1`) and Linux (`scripts/install.sh`) installers for prebuilt release binaries with SHA-256 verification, user-level install, and uninstall.
+- Tag-triggered release workflow that builds Windows and Linux binaries and creates a **draft** GitHub Release (never published automatically).
+- Planning and design documents in `docs/plan/`; the original Python specification is kept as a historical document.
+
+### Known limitations
+
+- Not compiled, tested or run (see above). `Cargo.lock` is not committed; the owner generates it with `cargo generate-lockfile`.
+- Agy runs headless, so anything the user's own Agy permissions do not allow is refused. `work rebase` needs Agy to be allowed to run `git`.
+- On Windows closing the worker window relies on the console delivering the close signal to Agy; no Job Object is used. Orphan cleanup is unverified.
+- Windows and Linux on x86-64 only.
+- Release workflow actions are referenced by major version tag; pinning them to commit SHAs is an owner task.

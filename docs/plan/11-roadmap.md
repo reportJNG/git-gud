@@ -72,7 +72,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 ## Phase 7 — Documentation
 
 - [x] **7.1** `docs: write the full README`
-- [ ] **7.2** `docs: add CONTRIBUTING and CHANGELOG`
+- [x] **7.2** `docs: add CONTRIBUTING and CHANGELOG`
 - [ ] **7.3** `docs(plan): mark implementation status and remove stale references`
 
 ## Phase 8 — Release automation
