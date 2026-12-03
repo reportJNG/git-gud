@@ -46,7 +46,7 @@ Spawning Agy, opening terminals, session files, clipboard, polling — all in th
 
 ## 4. Tests to write
 
-Prompt source precedence; terminator parsing (`.` vs `..` vs ` .`); exactness (trailing newline handling is documented: the final newline before `.` is not part of the prompt; inner newlines are); cwd selection; preview truncation on char boundaries (no panics on multi-byte UTF-8).
+Prompt source precedence; 1 MiB cap; terminator parsing (`.` vs `..` vs ` .`); exactness (trailing newline handling is documented: the final newline before `.` is not part of the prompt; inner newlines are); cwd selection; preview truncation on char boundaries (no panics on multi-byte UTF-8).
 
 ## 5. Permissions (revised 2026-12-03)
 
