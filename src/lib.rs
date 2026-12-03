@@ -11,3 +11,4 @@ pub mod cli;
 pub mod setup;
 pub mod services;
 pub mod commands;
+pub mod worker;
