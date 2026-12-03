@@ -50,7 +50,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 
 ## Phase 4 — `work workspace`
 
-- [ ] **4.1** `feat(workspace): add safe source URL parser` — `services/workspace_plan.rs`
+- [x] **4.1** `feat(workspace): add safe source URL parser` — `services/workspace_plan.rs`
 - [ ] **4.2** `feat(workspace): add name validation, destination naming and plan model`
 - [ ] **4.3** `feat(git): add clone and local-reuse clone primitives`
 - [ ] **4.4** `feat(workspace): implement work workspace and wire its dispatch` — `commands/workspace.rs`
