@@ -66,7 +66,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 
 ## Phase 6 — Installers
 
-- [ ] **6.1** `feat(install): add Windows installer with checksum verification` — `scripts/install.ps1`
+- [x] **6.1** `feat(install): add Windows installer with checksum verification` — `scripts/install.ps1`
 - [ ] **6.2** `feat(install): add Linux installer with checksum verification` — `scripts/install.sh`
 
 ## Phase 7 — Documentation
