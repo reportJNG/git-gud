@@ -8,3 +8,4 @@ pub mod ui;
 pub mod paths;
 pub mod config;
 pub mod cli;
+pub mod setup;

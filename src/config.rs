@@ -132,7 +132,7 @@ pub fn validate_agy_path(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_ref_like(field: &str, value: &str) -> Result<()> {
+pub fn validate_ref_like(field: &str, value: &str) -> Result<()> {
     if value.is_empty()
         || value.starts_with('-')
         || value.chars().any(|c| c.is_whitespace() || c.is_control())
