@@ -22,7 +22,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 
 - [x] **1.1** `chore: scaffold the git-gud crate with lib and work binary` — `Cargo.toml` (no lockfile), `LICENSE`, `.gitignore` entries
 - [x] **1.2** `feat(core): add typed errors, exit codes and terminal ui helpers` — `errors.rs`, `ui.rs`
-- [ ] **1.3** `feat(core): add paths and atomic file writes` — `paths.rs`
+- [x] **1.3** `feat(core): add paths and atomic file writes` — `paths.rs`
 - [ ] **1.4** `feat(config): add validated atomic config with malformed-file backup` — `config.rs`
 - [ ] **1.5** `feat(cli): add clap command tree with hidden worker` — `cli.rs` (after config, which defines `TerminalMode`)
 - [ ] **1.6** `feat(setup): add work setup, --show and --reset` — `setup.rs`

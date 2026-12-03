@@ -5,3 +5,4 @@
 //! in `docs/plan/11-roadmap.md`.
 pub mod errors;
 pub mod ui;
+pub mod paths;
