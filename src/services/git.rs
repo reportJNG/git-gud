@@ -809,3 +809,288 @@ mod inspect_tests {
         assert!(precheck_branch_name("tab\there").is_err());
     }
 }
+
+// ───────────────────────────── changes: branch, stage, commit, push ─────────────────────────────
+
+impl Status {
+    /// Paths that still need `git add -A`: untracked files and anything changed in the working tree.
+    /// Fully staged entries are skipped (git rejects a pathspec that matches nothing).
+    pub fn paths_to_stage(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for entry in &self.entries {
+            if entry.kind == EntryKind::Untracked || entry.worktree != '.' {
+                paths.push(entry.path.clone());
+                if entry.kind == EntryKind::Renamed {
+                    if let Some(orig) = &entry.orig_path {
+                        paths.push(orig.clone());
+                    }
+                }
+            }
+        }
+        paths
+    }
+}
+
+pub fn switch_create(root: &Path, name: &str) -> Result<()> {
+    precheck_branch_name(name).map_err(WorkError::Invalid)?;
+    run_git_ok(root, &["switch", "-c", name], None)?;
+    Ok(())
+}
+
+/// Stage exactly `paths` (additions, modifications and deletions). Pathspecs are literal, so a file
+/// named `*.rs` or `:(glob)x` is treated as a file name, and `.gitignore` is still respected.
+pub fn stage_paths(root: &Path, paths: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut input: Vec<u8> = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    run_git_ok(
+        root,
+        &[
+            "--literal-pathspecs",
+            "add",
+            "-A",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ],
+        Some(&input),
+    )?;
+    Ok(())
+}
+
+/// Everything currently staged, as raw path names (renames appear as delete + add).
+pub fn staged_names(root: &Path) -> Result<Vec<String>> {
+    let out = run_git_ok(
+        root,
+        &["diff", "--cached", "--name-only", "--no-renames", "-z"],
+        None,
+    )?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Staged paths that were not part of the previewed change set (sorted, de-duplicated).
+pub fn unexpected_staged(expected: &[String], actual: &[String]) -> Vec<String> {
+    let mut extra: Vec<String> = actual
+        .iter()
+        .filter(|p| !expected.contains(p))
+        .cloned()
+        .collect();
+    extra.sort();
+    extra.dedup();
+    extra
+}
+
+/// `git diff --cached --name-status` and `--stat`, for the pre-commit summary.
+pub fn staged_summary(root: &Path) -> Result<(String, String)> {
+    let names = run_git_ok(root, &["diff", "--cached", "--name-status"], None)?;
+    let stat = run_git_ok(root, &["diff", "--cached", "--stat"], None)?;
+    Ok((names.stdout_text(), stat.stdout_text()))
+}
+
+/// Show the full staged diff using Git's normal pager behaviour.
+pub fn show_staged_diff(root: &Path) -> Result<()> {
+    run_git_inherit(root, &["diff", "--cached"])?;
+    Ok(())
+}
+
+/// Commit what is staged. The message goes through stdin and `--cleanup=whitespace`, so a message
+/// such as `#123 fix` keeps its first character (the default cleanup would drop `#` lines). Hooks
+/// run normally; `--no-verify` is never used.
+pub fn commit(root: &Path, message: &str) -> Result<GitOutput> {
+    let out = run_git(
+        root,
+        &["commit", "--cleanup=whitespace", "-F", "-"],
+        Some(message.as_bytes()),
+        &[],
+    )?;
+    if out.success() {
+        return Ok(out);
+    }
+    let stdout = out.stdout_text();
+    let detail = [stdout.as_str(), out.stderr.as_str()]
+        .iter()
+        .filter(|s| !s.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(WorkError::Git {
+        cmd: "commit".to_string(),
+        code: out.code,
+        stderr: detail,
+    })
+}
+
+/// The `git push` arguments for a feature branch. The destination is always named explicitly, so
+/// `push.default` can never send a feature branch to the base branch. There is no force option.
+pub fn push_args(remote: &str, branch: &str, upstream: Option<&str>) -> Vec<String> {
+    let already_tracking = format!("{remote}/{branch}");
+    if upstream == Some(already_tracking.as_str()) {
+        vec!["push".to_string(), remote.to_string(), branch.to_string()]
+    } else {
+        vec![
+            "push".to_string(),
+            "--set-upstream".to_string(),
+            remote.to_string(),
+            branch.to_string(),
+        ]
+    }
+}
+
+/// Push with the terminal attached (progress and credential prompts work). Returns Git's exit code.
+pub fn push(root: &Path, remote: &str, branch: &str, upstream: Option<&str>) -> Result<i32> {
+    let args = push_args(remote, branch, upstream);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_git_inherit(root, &refs)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushVerification {
+    pub head: Option<String>,
+    pub remote: Option<String>,
+}
+
+impl PushVerification {
+    pub fn matches(&self) -> bool {
+        self.head.is_some() && self.head == self.remote
+    }
+}
+
+/// Compare `HEAD` with the remote-tracking ref that a successful push just updated.
+pub fn verify_push(root: &Path, remote: &str, branch: &str) -> Result<PushVerification> {
+    Ok(PushVerification {
+        head: rev_parse_opt(root, "HEAD")?,
+        remote: rev_parse_opt(root, &format!("refs/remotes/{remote}/{branch}"))?,
+    })
+}
+
+pub fn short_sha(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+/// `git fetch <remote>` with the terminal attached.
+pub fn fetch(root: &Path, remote: &str) -> Result<i32> {
+    run_git_inherit(root, &["fetch", remote])
+}
+
+/// `git merge-base --is-ancestor`: exit 0 = yes, 1 = no, anything else is an error.
+pub fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+    let out = run_git(
+        root,
+        &["merge-base", "--is-ancestor", ancestor, descendant],
+        None,
+        &[],
+    )?;
+    match out.code {
+        0 => Ok(true),
+        1 => Ok(false),
+        code => Err(WorkError::Git {
+            cmd: "merge-base --is-ancestor".to_string(),
+            code,
+            stderr: out.stderr,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod change_tests {
+    use super::*;
+
+    #[test]
+    fn push_uses_set_upstream_unless_already_tracking_the_same_branch() {
+        assert_eq!(
+            push_args("origin", "feat", None),
+            ["push", "--set-upstream", "origin", "feat"]
+        );
+        assert_eq!(
+            push_args("origin", "feat", Some("origin/feat")),
+            ["push", "origin", "feat"]
+        );
+        // a branch created from main still tracks origin/main: must not push into main
+        assert_eq!(
+            push_args("origin", "feat", Some("origin/main")),
+            ["push", "--set-upstream", "origin", "feat"]
+        );
+    }
+
+    #[test]
+    fn push_never_contains_a_force_option() {
+        for upstream in [None, Some("origin/feat"), Some("origin/main")] {
+            for arg in push_args("origin", "feat", upstream) {
+                assert!(!arg.starts_with("--force"), "{arg}");
+                assert_ne!(arg, "-f");
+                assert!(!arg.starts_with('+'), "{arg}");
+            }
+        }
+    }
+
+    #[test]
+    fn unexpected_staged_files_are_reported_sorted_and_unique() {
+        let expected = vec!["a.rs".to_string(), "b.rs".to_string()];
+        let actual = vec![
+            "b.rs".to_string(),
+            "z.env".to_string(),
+            "c.rs".to_string(),
+            "z.env".to_string(),
+        ];
+        assert_eq!(unexpected_staged(&expected, &actual), ["c.rs", "z.env"]);
+        assert!(unexpected_staged(&expected, &expected).is_empty());
+    }
+
+    #[test]
+    fn only_unstaged_or_untracked_paths_need_staging() {
+        let mut bytes = String::new();
+        for rec in [
+            "# branch.oid abc",
+            "# branch.head main",
+            "1 M. N... 100644 100644 100644 a b already_staged.rs",
+            "1 .M N... 100644 100644 100644 a b modified.rs",
+            "1 .D N... 100644 000000 000000 a b deleted.rs",
+            "2 R. N... 100644 100644 100644 a b R100 renamed_new.rs",
+            "renamed_old.rs",
+            "? brand_new.rs",
+        ] {
+            bytes.push_str(rec);
+            bytes.push('\0');
+        }
+        let st = parse_status_v2(bytes.as_bytes()).unwrap();
+        assert_eq!(
+            st.paths_to_stage(),
+            ["modified.rs", "deleted.rs", "brand_new.rs"]
+        );
+        // but the expected staged set still knows both sides of the rename
+        assert!(st.change_paths().contains(&"renamed_old.rs".to_string()));
+    }
+
+    #[test]
+    fn short_sha_is_seven_characters_or_less() {
+        assert_eq!(short_sha("0123456789abcdef"), "0123456");
+        assert_eq!(short_sha("abc"), "abc");
+    }
+
+    #[test]
+    fn push_verification_needs_both_sides_equal() {
+        let same = PushVerification {
+            head: Some("a".into()),
+            remote: Some("a".into()),
+        };
+        assert!(same.matches());
+        let behind = PushVerification {
+            head: Some("a".into()),
+            remote: Some("b".into()),
+        };
+        assert!(!behind.matches());
+        let none = PushVerification {
+            head: None,
+            remote: None,
+        };
+        assert!(!none.matches());
+    }
+}
