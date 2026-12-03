@@ -54,7 +54,7 @@ Exact versions are pinned by `Cargo.lock` at Phase 1; the major versions above a
 
 ## 2. Two install paths
 
-| | **A. Build from source** (always available) | **B. Prebuilt binary** (after the first GitHub Release exists) |
+| | **A. Build from source** (always available) | **B. Prebuilt binary** (after the owner publishes the first GitHub Release) |
 |---|---|---|
 | Needs | Git, Rust toolchain (rustup), on Windows the MSVC linker | Git (for the workflows), nothing else |
 | Time | ~1 min first build | seconds |
