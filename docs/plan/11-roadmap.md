@@ -34,7 +34,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 - [x] **2.2** `feat(git): add repo inspection, base detection and branch checks`
 - [x] **2.3** `feat(git): add stage, commit, push and verification primitives`
 - [x] **2.4** `feat(ship): implement work ship and wire its dispatch` — `commands/ship.rs`
-- [ ] **2.5** `test(ship): add integration tests with temporary repositories` — `tests/ship.rs`
+- [x] **2.5** `test(ship): add integration tests with temporary repositories` — `tests/ship.rs`
 
 ## Phase 3 — Agy runner and `work agent`
 
