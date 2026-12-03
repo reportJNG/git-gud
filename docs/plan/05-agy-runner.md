@@ -1,7 +1,9 @@
 # 05 — Shared Agy Runner (used by `agent` and `rebase`)
 
-> **Modules:** `services/runner.rs` (orchestration), `services/agy.rs` (the one adapter), `services/terminal.rs`, `services/sessions.rs`, `services/clipboard.rs`, `worker.rs` (hidden `work __worker <id>`).
-> `scripts/agent.rs` and `scripts/rebase.rs` **only** build a `RunRequest` and call `runner::run`. Neither spawns Agy, opens terminals, touches session files or the clipboard.
+> **Revised 2026-12-03** per owner corrections (14) and researched facts (13). Changes: prompt goes over **stdin with stream-json**, not argv; **no interactive approval exists in headless mode**; explicit permission strategy; result taken from structured events.
+>
+> **Modules:** `services/runner.rs` (orchestration), `services/agy.rs` (the one adapter + stream-json protocol), `services/agy_policy.rs` (read/install WORK's Agy permission rules), `services/terminal.rs`, `services/sessions.rs`, `services/clipboard.rs`, `worker.rs` (hidden `work __worker <id>`).
+> `scripts/agent.rs` and `scripts/rebase.rs` **only** build a `RunRequest` and call `runner::run`. Agy remains the only supported AI agent.
 
 ## 1. End-to-end sequence (terminal mode `new`)
 
@@ -9,170 +11,182 @@
 ORIGINAL TERMINAL (work agent / work rebase)          NEW TERMINAL WINDOW
 ─────────────────────────────────────────────         ─────────────────────────────────────
 runner::run(req)
- 1 agy::locate()            → exe path (no exec)
- 2 agy::check_prompt_size() → fits OS arg limit
- 3 sessions::prune(retain)
- 4 sessions::create()       → <cache>/sessions/<id>/
+ 1 agy::locate()            → exe path (never executed here)
+ 2 sessions::prune(retain)
+ 3 sessions::create()       → <cache>/sessions/<id>/
       request.json (atomic) status.json {pending}
- 5 terminal::open(current_exe, ["__worker", id]) ──►  work __worker <id>
-                                                       a set window title (OSC 0 / SetConsoleTitleW)
+ 4 terminal::open(current_exe, ["__worker", id]) ──►  work __worker <id>
+                                                       a set title; Windows: CONOUT$/CONIN$, Job Object
                                                        b read + validate request.json
                                                        c status.json {running, worker_pid}
- 6 wait for state != pending  ◄──────────────────────── (handshake)
-   (poll every 150 ms, max 8 s)                         d spawn: <agy> --print <prompt>
- 7 print "✓ Agy started in a new window"                   cwd = request.cwd, shell = never
-   + session dir; RETURN to user (exit 0)               e tee stdout/stderr → window + logs
-                                                       f wait → exit code
-   (parent never waits for Agy)                        g status.json {completed|failed|interrupted}
-                                                       h copy stdout to clipboard (if completed)
-                                                       i "Press Enter to close this window"
+ 5 wait for state != pending  ◄──────────────────────── (handshake)
+   (poll every 150 ms, max 8 s)                         d spawn agy (argv §2), stdin/stdout/stderr piped
+ 6 "✓ Agy started in a new window"                      e write ONE user event to stdin, close stdin
+   + session dir; RETURN (exit 0)                       f read NDJSON events → render + log
+                                                       g wait → exit code; evaluate (§5.6)
+                                                       h status.json {completed|failed|interrupted}
+                                                       i rebase only: post-check (08 §5)
+                                                       j copy result.response (if completed)
+                                                       k "Press Enter to close this window"
 ```
 
-If step 6 times out, the parent says **"Could not confirm that the worker started"**, prints the session path, and exits 1. It never claims a window opened when it didn't (spec 0.5).
+Handshake timeout → "Could not confirm that the worker started", session path printed, exit 1. Never a false "opened".
 
 ## 2. `agy.rs` — the single adapter
 
 ```rust
-pub fn locate(cfg: &Config) -> Result<PathBuf, WorkError>
-//  cfg.agy.executable is "agy"/empty → which::which("agy")
-//  else absolute path → must exist and be a file. Never executed here.
-//  Not found → MissingTool("agy") with: "Install Google Antigravity CLI and make sure `agy` is on PATH,
-//  or run `work setup` to point at the agy executable."
-
-pub fn command(exe: &Path, prompt: &str, cwd: &Path) -> std::process::Command
-//  Command::new(exe).arg("--print").arg(prompt).current_dir(cwd)
+pub fn locate(cfg: &Config) -> Result<PathBuf, WorkError>   // which("agy") or configured absolute path; never run
+pub fn command(exe: &Path, cwd: &Path, profile: RunProfile) -> std::process::Command
+pub fn user_event(prompt: &str) -> String   // serde_json: {"event":"user","message":{"content":<prompt>}} + "\n"
 ```
 
-Hard rules (unit-tested by inspecting `Command::get_args()`):
-- argv is exactly `["--print", <prompt>]`. No other flags, ever. **Never** `--dangerously-skip-permissions`.
-- No `shell=true` equivalent; no string concatenation of the prompt.
-- Executable file name must be `agy`/`agy.exe`/`agy.cmd`/`agy.bat` — a configured path to something else is rejected (Agy-only, spec 0.2).
+### argv (fixed, documented flags only — 13 §2–§4)
 
-### Prompt size limits (prompt is a single argv element)
+| Run | argv after `agy` |
+|---|---|
+| `agent` | `--input-format stream-json --output-format stream-json --disable-slash-commands --add-dir <cwd>` |
+| `rebase` | same + `--mode accept-edits` |
 
-| OS | Hard limit | Our cap |
+- `current_dir(cwd)` is always set; `--add-dir <cwd>` makes the repo the Agy workspace explicitly (13 §4).
+- `--disable-slash-commands` keeps the prompt literal: a prompt that starts with `/model` is text, not a CLI command (which would otherwise end the session with exit 2). This is how "preserve the prompt exactly" is guaranteed.
+- `rebase` pins `--mode accept-edits` (documented value, available on all account types) so behaviour doesn't depend on the user's `agentMode` or on whether `auto` exists for their account: conflict-file edits in the workspace are accepted; **commands are governed only by explicit permission rules** (§3). Verified in Phase 0 (P0-4).
+- `agent` pins no mode: it's the user's free-form request, so their own Agy settings apply.
+- **Never** `--dangerously-skip-permissions`, `--sandbox` changes, `--project`, `--model`, or any undocumented flag. Unit test asserts the exact argv.
+
+### Why stream-json instead of `--print "<prompt>"` (deviation D10, owner-approved)
+
+| | `--print <prompt>` (argv) | **stream-json over stdin** |
 |---|---|---|
-| Windows | whole command line ≤ 32 767 UTF-16 units | 30 000 units for the prompt |
-| Linux | one argument ≤ 128 KiB (`MAX_ARG_STRLEN`) | 120 KiB |
+| Prompt size | Windows 32 767-char command line, Linux 128 KiB per arg | No OS limit (WORK caps at 1 MiB as a sanity limit) |
+| Windows `.cmd` shim | Rust may refuse some multi-line args | Prompt never on a command line |
+| Quoting/encoding | OS-specific | `serde_json` escaping, UTF-8 |
+| Result | Free text on stdout; exit code only | Structured `result.status`, `response`, `error` |
+| Live progress | Possibly block-buffered | One event per line as it happens |
+| Tool visibility | None | `step_update` per tool, incl. errors |
 
-Over the cap → clear error before anything is created: "Prompt is N KB; Agy's print mode receives it as one argument and the OS limit is …. Put large context in a file in the repo and reference it in the prompt."
+One transport only. There is **no runtime fallback** to `--print` (no silent fallbacks, spec 0.5). If Phase 0 finds stream-json unreliable on a platform, the plan is revised before Phase 3, not patched at runtime.
 
-### Windows `.cmd` shim caveat
+**Old Agy versions** (e.g. the codelab build) don't have these flags. WORK never runs `agy --version` to probe (spec 6.4.1). If Agy exits non-zero **before** emitting `init`, the worker shows stderr verbatim plus: "This Agy build may not support stream-json headless mode. Update with `agy update` (minimum version: see README)."
 
-If `agy` resolves to a `.cmd`/`.bat` file, Rust's std applies batch-file argument escaping and **returns an error for arguments it cannot pass safely** (e.g. some multi-line text). We surface that error verbatim with an explanation instead of falling back to a shell. Verification task: Phase 0 spike (R1 in 12).
+## 3. Permission strategy (explicit, safe)
 
-## 3. `sessions.rs`
+Facts (13 §1, §3): headless mode never asks; anything not pre-allowed is **soft-denied** (exit 0, notice on stderr). Rules live in Agy settings; there is no per-run rules flag; **Deny > Ask > Allow** and deny applies in every mode.
+
+Strategy:
+
+1. **No approval path at runtime.** Agy's stdin is a pipe that carries only the one user event and is then closed. WORK never answers permission prompts and never passes `--dangerously-skip-permissions`.
+2. **Permissions come from Agy's own rules**, which WORK can help install as named **rule sets**, only through `work setup`, only with explicit consent (§3.2).
+3. **Before launch**, `rebase` reads (read-only) Agy's global settings and shows whether the required rule sets are present. Missing → the confirmation defaults to **No** and states the consequence (08 §2).
+4. **After the run**, denials are detected and reported (§5.5), so "exit 0" never hides blocked work.
+
+### 3.1 Rule sets (draft; exact regex semantics verified in Phase 0, P0-5)
+
+Written in the `regex:` form because Windows requires full-line matches (13 §3) and the same string must work on both OSes.
+
+**`no-github-writes`** (deny — the technical enforcement for "no PR comments / reviews"):
+```text
+command(regex:gh\s+(pr|issue)\s+(comment|review|edit|create|close|reopen|merge|ready|lock|unlock|delete|transfer|pin|unpin)(\s.*)?)
+command(regex:gh\s+api(\s.*)?)
+command(regex:.*api\.github\.com.*)
+execute_url(github.com)
+mcp(github/*)
+```
+- Blocks the `gh` write subcommands, all `gh api` calls (WORK supplies PR metadata itself, so Agy needs none), any command line that targets the GitHub REST/GraphQL host (curl, `Invoke-RestMethod`, scripts…), the browser subagent on github.com, and a GitHub MCP server registered as `github`. Users with an MCP server under another name are told to add `mcp(<name>/*)`.
+- `git push` is unaffected: it talks to the Git transport, not the API, so updating the PR branch still works.
+
+**`no-destructive-git`** (deny):
+```text
+command(regex:git\s+(.*\s)?push\s+(.*\s)?(--force|-f)(\s.*)?)
+command(regex:git\s+(.*\s)?push\s+(.*\s)?\+\S+(\s.*)?)
+command(regex:git\s+(.*\s)?reset\s+(.*\s)?--hard(\s.*)?)
+command(regex:git\s+(.*\s)?clean(\s.*)?)
+command(regex:git\s+(.*\s)?checkout\s+(.*\s)?--\s+\.(\s.*)?)
+command(regex:git\s+(.*\s)?restore\s+(.*\s)?\.(\s.*)?)
+command(regex:git\s+(.*\s)?branch\s+(.*\s)?-D(\s.*)?)
+command(regex:git\s+(.*\s)?stash(\s.*)?)
+```
+`--force-with-lease` is intentionally **not** matched (`--force` must be followed by whitespace or end of line).
+
+**`rebase-git-allow`** (allow — needed, otherwise every git command is soft-denied in headless mode):
+```text
+command(regex:git(\s.*)?)
+```
+Because deny beats allow, the two deny sets above still win.
+
+Side effect on testing: with `--mode accept-edits` and only git allowed, test/build/lint commands are **soft-denied by Agy's permission system** during `work rebase` (unless the user separately allowed them), so the no-tests rule is enforced technically too, not only by the prompt.
+
+### 3.2 Installing rule sets — `services/agy_policy.rs`
+
+- Target: the **documented** global file `~/.gemini/antigravity-cli/settings.json` (Windows path `%USERPROFILE%\.gemini\antigravity-cli\settings.json` — confirm in Phase 0, P0-6). Project/Shared scope files are undocumented, so WORK never writes them.
+- Only from `work setup`, each set asked separately, default **No** for `rebase-git-allow`, with the exact rules printed and the warning: "Global Agy rules apply to **all** your Agy sessions, not only WORK."
+- Algorithm: read → parse as `serde_json::Value` (feature `preserve_order`, so other keys/order survive) → if unparsable: **refuse**, change nothing → back up to `settings.json.work-backup-<unix-ms>` → append only the missing rule strings to `permissions.deny` / `permissions.allow` (never remove or edit existing rules, never touch `ask`) → atomic write → Unix mode `0600`.
+- `work setup --show` lists which rule sets are present.
+- Honest wording everywhere: "deny rules **present** in Agy settings", never "enforced/impossible". Agy silently ignores rules it can't parse (13 §3), so the owner confirms them in Phase 0.
+
+## 4. `sessions.rs`
 
 ```text
 <cache>/sessions/<id>/
-  request.json   { id, created_at, origin: "agent"|"rebase", cwd, title, copy_output, agy_exe, prompt, post_check? }
-  status.json    { state, worker_pid, agy_pid, exit_code, signal, started_at, ended_at,
-                   copied, clipboard_note, output_path }
-  stdout.log  stderr.log  combined.log
+  request.json   { id, created_at, origin, cwd, title, copy_output, agy_exe, argv, prompt, post_check? }
+  status.json    { state, worker_pid, agy_pid, exit_code, signal, agy_status, agy_error,
+                   conversation_id, permission_mode, denials[], copied, clipboard_note,
+                   started_at, ended_at, post_check_report? }
+  stdout.log     raw NDJSON from Agy, byte-exact
+  stderr.log     Agy stderr, byte-exact
+  combined.log   human-readable transcript as shown in the window
+  response.txt   result.response (what gets copied)
 ```
 
-- **ID:** `YYYYMMDDTHHMMSSZ-<4 hex>` (UTC from `SystemTime`, ~15-line civil-date function; hex from nanos ^ pid). Created with `fs::create_dir` (fails if it exists → new suffix), so a session is **never overwritten**.
-- **States:** `pending → running → completed | failed | interrupted`; also `launch_failed` (written by parent on handshake failure).
-- `status.json` always written with `safety::atomic_write`.
-- **Lazy reconciliation:** a session still `running` whose `worker_pid` is no longer alive is reported/treated as `interrupted` (covers a window closed with the X button).
-- **Retention (`prune`)**, run by the parent before creating a new session: sort by ID (time-ordered), keep the newest `retain - 1` + the new one; delete only directories that (a) are direct children of `sessions/`, (b) are not symlinks, (c) are in a final state or reconciled as dead. Nothing outside the cache dir is ever deleted (spec 13.2).
-- No env vars, tokens or credentials are written. The prompt and output are stored locally by design (spec 6.6).
-
-## 4. `terminal.rs` — open exactly one window
-
-```rust
-pub enum Opened { Spawned }                        // window launch call succeeded
-pub enum Unavailable { NoDisplay, NoTerminalFound(Vec<&'static str>), SpawnFailed(io::Error) }
-pub fn open(exe: &Path, args: &[&str]) -> Result<Opened, Unavailable>
-```
-
-Only our own exe path + `__worker` + session ID are ever put on a terminal command line. **The prompt never is** (spec 6.5).
-
-### Windows
-
-- `Command::new(exe).args(["__worker", id]).creation_flags(CREATE_NEW_CONSOLE)`, stdio = `null`, not waited on.
-- On Windows 11 with Windows Terminal set as the default terminal, Windows itself hosts the new console in WT — no `wt.exe` handling needed in v1.
-- **Worker console I/O:** because stdio was nulled, the worker opens `CONOUT$` and `CONIN$` itself for all window I/O (avoids accidentally writing into the parent's console through inherited handles). Verify in Phase 0 spike (R3).
-- Nothing touches registry, profiles, execution policy, PATH.
-
-### Linux
-
-Precondition: `WAYLAND_DISPLAY` or `DISPLAY` set; otherwise `NoDisplay` (e.g. SSH session).
-
-Probe in this fixed order with `which` and use the first found:
-
-| Terminal | argv |
-|---|---|
-| `gnome-terminal` | `gnome-terminal -- <exe> __worker <id>` |
-| `konsole` | `konsole -e <exe> __worker <id>` |
-| `xfce4-terminal` | `xfce4-terminal -x <exe> __worker <id>` |
-| `kitty` | `kitty <exe> __worker <id>` |
-| `alacritty` | `alacritty -e <exe> __worker <id>` |
-| `xterm` | `xterm -e <exe> __worker <id>` |
-
-- Spawned with stdio `null` and `process_group(0)` so closing the original terminal later doesn't SIGHUP the new window.
-- Window title is set by the worker via OSC `\e]0;<title>\a`, so we don't depend on each emulator's (changing) title flags.
-- `gnome-terminal` returns immediately (its server owns the window) — the handshake in §1 is what confirms the worker actually started.
-
-### Mode handling (`runner.rs`)
-
-| Mode | New terminal available | Unavailable |
-|---|---|---|
-| `new` (default) | open it | stop, explain the reason, suggest `--terminal current` or `work setup` |
-| `auto` | open it | ask "Run Agy in this terminal instead? [y/N]"; non-interactive → stop |
-| `current` | — | run the **same** `worker::run_session()` in-process |
-
-Never a silent fallback (spec 6.5).
+ID format, `create_dir` never-overwrite, atomic `status.json`, lazy reconciliation of dead `running` sessions, and retention (`prune` only inside `sessions/`, no symlinks, final/dead states only) are unchanged from the original design.
 
 ## 5. `worker.rs` — the internal child process
 
-Single responsibility: *read a prepared session, run `agy --print`, stream + save output, update status, copy result.* Not a public workflow; hidden from help.
+Single responsibility: read a prepared session, run Agy, render + save output, record status, copy the result. Hidden, not a feature.
 
-1. **Startup:** set title; on Windows open `CONOUT$`/`CONIN$`; on Windows put itself in a **Job Object** with `KILL_ON_JOB_CLOSE` (every descendant dies with the worker → no orphans).
-2. **Validate** `request.json` (schema, cwd exists, agy_exe exists). Errors → `failed` + message, keep window open.
-3. **Spawn Agy** via `agy::command()`:
-   - stdout/stderr `piped`; stdin **inherited from the worker's console** so that if Agy asks for a permission in print mode the human can answer in that window. WORK CLI never answers for them (spec 0.2). If Agy refuses because it cannot ask, that refusal is reported as-is.
-   - Linux: `pre_exec` → `prctl(PR_SET_PDEATHSIG, SIGTERM)` so Agy dies if the worker is killed.
-4. **Tee:** two threads, 8 KiB chunk reads (not line reads → output appears immediately):
-   - stdout → window + `stdout.log` + `combined.log`
-   - stderr → window + `stderr.log` + `combined.log`
-   - `combined.log` behind one `Mutex<File>`; logs flushed per chunk so partial output survives crashes.
-5. **Signals:** `ctrlc` (feature `termination`) handler only sets `INTERRUPTED`. Ctrl+C already reaches Agy (same console / foreground process group). Worker keeps waiting; second Ctrl+C or 10 s grace → `child.kill()`. SIGHUP/SIGTERM (window closed) → kill child, write `interrupted`, exit.
-6. **Finish:** exit code 0 → `completed`; non-zero → `failed`; interrupted flag or killed by signal → `interrupted`. **Status comes only from the exit code**, never from Agy's wording (spec 6.6).
-7. **Clipboard** (only if `completed` and `copy_output`): text = `strip_ansi_escapes(stdout.log)` with trailing whitespace trimmed. stderr and metadata are never copied.
-8. **Report** in the window:
-   ```text
-   ✓ Agy finished (exit 0)
-   ✓ Response copied to clipboard
-   Output: ~/.cache/work-cli/sessions/20261203T203015Z-1f3a/stdout.log
-   Press Enter to close this window.
-   ```
-   or `✗ Agy failed (exit 2) — partial output saved: <path>`; clipboard untouched.
-9. In `current` mode steps 1 (title/job) still apply; step 8 does not wait for Enter.
+1. **Startup:** title (OSC 0 / `SetConsoleTitleW`); Windows: open `CONOUT$` for output and `CONIN$` only for the final "Press Enter"; Windows Job Object `KILL_ON_JOB_CLOSE` on itself (descendants die with it); Linux: Agy gets `prctl(PR_SET_PDEATHSIG, SIGTERM)` in `pre_exec`.
+2. **Validate** `request.json`; failure → `failed` + message, window stays open.
+3. **Spawn** `agy::command()`, all three stdio piped.
+4. **Send** `agy::user_event(prompt)` to stdin, flush, **drop stdin** (documented: the process ends after the current turn once stdin is closed).
+5. **Read** stdout line by line (each line = one event) on one thread; stderr on another.
+   - every stdout line → `stdout.log` (raw) first, then parse.
+   - `init` → record `conversation_id`, `permission_mode`; if `init.cwd` ≠ request cwd → warn line.
+   - `step_update` `agent_response` → print `text_delta` live.
+   - `step_update` `tool`, first `ACTIVE` per `step_index` → `  › <tool_name>`; `DONE` with `tool_info.error` → `  ✗ <tool_name>: <message>`.
+   - `result` → keep `status`, `response`, `error`.
+   - unknown event / unknown fields → ignored (forward compatible); unparsable line → shown and logged, never fatal.
+   - **Denial detection:** stderr lines containing `denied` (case-insensitive), any stdout object with a `denied_actions` key, and tool errors mentioning permission/denied → collected into `denials[]` and printed verbatim (wording isn't stable, so WORK reports what Agy said instead of interpreting it).
+   - If no `text_delta` was printed but `result.response` exists → print the response at the end.
+6. **Evaluate** (status from structure + exit code, never from prose):
 
-## 6. `clipboard.rs`
+   | Condition | State |
+   |---|---|
+   | our interrupt flag, killed by signal, or `result.status` ∈ {`INTERRUPTED`,`CANCELED`} | `interrupted` |
+   | exit 0 **and** `result.status == SUCCESS` | `completed` (with `denials` warning if any) |
+   | exit 0 but no `result` event | `failed` ("Agy ended without a result") |
+   | anything else (non-zero exit, `ERROR`, `INVALID`, …) | `failed` (show `result.error` / stderr) |
 
-```rust
-pub enum CopyResult { Copied, CopiedWhileOpen, Unavailable(String) }
-pub fn copy(text: &str) -> CopyResult
-```
+   `completed` + denials → `! Agy finished, but N actions were not permitted — the result may be incomplete.` plus a pointer to `work setup` / Agy `/permissions`.
+7. **Signals:** Ctrl+C reaches Agy through the shared console / foreground group; the handler only sets a flag; second Ctrl+C or 10 s grace → `child.kill()`. SIGHUP/SIGTERM (window closed) → kill child, write `interrupted`.
+8. **Rebase post-check** if `post_check` is set (08 §5).
+9. **Clipboard** only when `completed` and `copy_output`: `response.txt` content (ANSI-stripped, trailing whitespace trimmed). Never stderr, events or metadata.
+10. **Report** and, in `new` mode, "Press Enter to close this window."
 
-| Platform | Strategy | Message |
-|---|---|---|
-| Windows | `arboard::Clipboard::set_text` | `✓ Response copied to clipboard` |
-| Linux, Wayland + `wl-copy` | pipe text to `wl-copy` (stdio otherwise null) | `✓ Response copied` |
-| Linux, X11 + `xclip` | pipe to `xclip -selection clipboard -in` (stdout/stderr null, else it blocks) | `✓ Response copied` |
-| Linux, X11 + `xsel` | pipe to `xsel --clipboard --input` | `✓ Response copied` |
-| Linux, none of the above | `arboard` and keep the handle alive until the window closes | `✓ Copied — available until this window closes (install wl-clipboard or xclip to keep it after)` |
-| Anything fails | — | `! Not copied: <reason>. Output saved at <path>` |
+## 6. `terminal.rs` — open exactly one window (unchanged design, corrected notes)
 
-Why helpers first on Linux: X11/Wayland clipboards are owned by a live process; when the owner exits, the content disappears. `wl-copy`/`xclip`/`xsel` keep serving it (this is also how pyperclip works). These are the user's existing tools, not a WORK CLI daemon. Never a false "Copied" (spec 6.7).
+- Windows: `CREATE_NEW_CONSOLE`, stdio `null`, not awaited; Windows 11's default-terminal setting may host it in Windows Terminal. The worker uses `CONOUT$`/`CONIN$` explicitly (P0-7). Agy's stdin is **never** the console — it is our pipe.
+- Linux: requires `WAYLAND_DISPLAY` or `DISPLAY`; fixed probe order `gnome-terminal --`, `konsole -e`, `xfce4-terminal -x`, `kitty`, `alacritty -e`, `xterm -e`; spawned in its own process group; title set by the worker via OSC 0. Launchers that return immediately (gnome-terminal) are confirmed by the handshake (P0-8).
+- Only our exe path, `__worker`, and the session ID are ever on a terminal command line.
+- Modes `new` (default) / `auto` (ask before using current) / `current` (same worker code in-process). No silent fallback.
 
-## 7. Things the runner must never do
+## 7. `clipboard.rs` (unchanged)
 
-Raw mode · alternate screen · keystroke injection · clipboard paste into Agy · fixed sleeps to "wait for Agy" · more than one window per command · an arbitrary kill timeout on a healthy Agy run · any other AI executable · storing credentials.
+Windows `arboard`; Linux prefers `wl-copy` → `xclip -selection clipboard -in` → `xsel --clipboard --input`, else `arboard` held until the window closes with an honest message; failures say "Not copied" + the `response.txt` path.
 
-## 8. Tests to write
+## 8. Never
 
-Pure: argv builder (exactly `--print`, prompt as one element, no forbidden flag), prompt size caps, session ID format/ordering, retention selection, state mapping from exit codes, ANSI stripping, terminal argv table, Agy filename allow-list.
-Integration with a **fake `agy`** (tiny test binary that echoes args / exits with chosen code / sleeps) in `current` mode: completed, failed with partial output, interrupted, large output, unicode output. Real-terminal and real-Agy checks are manual (see 10).
+Raw mode · alternate screen · keystroke injection · prompt on any command line · answering permission prompts · `--dangerously-skip-permissions` · silent transport/mode fallback · more than one window · arbitrary kill timeouts · any other AI executable · storing credentials · writing Agy settings without explicit consent.
+
+## 9. Tests to write (implementation agent writes; owner runs)
+
+Pure: exact argv per profile; `user_event` JSON for quotes, newlines, `/model`, unicode, 1 MiB cap; NDJSON event parsing from fixture lines (`init`, `step_update` variants, `result` SUCCESS/ERROR/INTERRUPTED, unknown events, garbage lines); state-evaluation table; denial detection fixtures; rule-set installation (merge, no duplicates, preserves unknown keys/order, refuses malformed JSON, backup created); rule-set presence check.
+Integration: fake `agy` test binary that reads one stdin line and emits scripted NDJSON/stderr/exit codes (success, ERROR, no result, denial notice, flood of deltas, early exit before `init`) — exercised in `current` mode.
