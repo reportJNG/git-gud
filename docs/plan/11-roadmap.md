@@ -19,7 +19,7 @@ Corrected assumptions: headless Agy **never** prompts for approval (13 §1), so 
 | ID | Check (Windows **and** Linux) | Decides |
 |---|---|---|
 | P0-1 | Pipe one `{"event":"user","message":{"content":"Reply with: ok"}}` line into `agy --input-format stream-json --output-format stream-json --disable-slash-commands --add-dir .`. Expect `init` → `step_update`s → `result` with `status: SUCCESS`, then exit 0. Note `agy --version`. | stream-json works; minimum Agy version for the README |
-| P0-2 | Same, but confirm the process exits by itself after closing stdin (PowerShell pipe and bash pipe). | §5 step 4 of 05 |
+| P0-2 | Same, but confirm the process exits by itself after closing stdin (PowerShell pipe and bash pipe). | 05 §5 step 4 |
 | P0-3 | Prompt that needs a non-allowed shell command. Confirm exit 0, record the exact stderr notice text, and whether any `denied_actions` object appears on stdout. | denial-detection fixtures (05 §5) |
 | P0-4 | `--mode accept-edits`: a file edit in the workspace is applied; a non-allowed command is soft-denied; with `rebase-git-allow` present, `git status` runs. | rebase mode pin (05 §2) |
 | P0-5 | Each rule in `no-github-writes` / `no-destructive-git` denies its targets (`gh pr comment`, `gh api`, `curl https://api.github.com/...`, `git push --force`, `git reset --hard`…), while `git push --force-with-lease` and plain `git push` are **not** denied. Note Windows full-line matching. | final rule strings (05 §3.1) |
