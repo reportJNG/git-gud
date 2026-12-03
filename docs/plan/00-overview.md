@@ -2,7 +2,9 @@
 
 > **Project:** git-gud (ships the `work` command — "WORK CLI")
 > **Source contract:** [`docs/spec/WORK_CLI_SPEC.md`](../spec/WORK_CLI_SPEC.md)
-> **Status:** Implementation in progress on `impl/work-cli` (code-complete target: owner-unverified). Final decisions: [15](15-final-decisions.md). Owner checks: [16](16-owner-checklist.md).
+> **Status:** **Code-complete, owner-unverified** (branch `impl/work-cli`). Every roadmap step is written and committed; nothing has been compiled, tested, installed or run. Final decisions: [15](15-final-decisions.md). Owner checks, all pending: [16](16-owner-checklist.md).
+>
+> **Which documents govern:** 15 (final decisions), 02, 03, 05, 08, 09, 11, 12, 16 and the README describe the implementation. 04 §6 supersedes the older flow in 04 §1–§5. 01 is the original technology decision (its crate list is superseded by 15 §2). 13 is background research and 14 is the record of the earlier review; both are partly superseded by 15. `docs/spec/` is the original Python specification, kept as history only.
 
 ## What we are building
 

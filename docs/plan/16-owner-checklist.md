@@ -32,6 +32,12 @@ cargo build --release
 ```
 **Expect compile errors and test failures on the first run**: no code was compiled by its author. Fix them with ordinary commits.
 
+Notes for the first run:
+- `tests/runner.rs` and `tests/rebase.rs` need the test-only `fake_agy` example. Plain `cargo test` builds examples; with `cargo test --test runner` run `cargo build --example fake_agy` first (the tests say so if it is missing).
+- The tests use temporary directories and `WORK_HOME`, so they never touch your real WORK config, Agy settings, repositories or clipboard.
+- Several tests start real `git` processes; Git must be on `PATH`.
+- Add `Cargo.lock` to the repository after generating it (the release workflow refuses to run without it).
+
 ## C. Behaviour checks by command (scratch repositories only)
 
 | ID | Check |

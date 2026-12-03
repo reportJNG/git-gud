@@ -6,7 +6,7 @@ Ground rules (every step):
 - Work on branch `impl/work-cli`; commit each step; push after each commit; never force-push, amend, or reset.
 - No AI attribution or co-author trailer on any commit.
 - The implementation agent never runs `cargo` (build/check/test/fmt/clippy/generate-lockfile), installers, Agy, `gh`, or the application. It reads and writes files and uses Git only to inspect, commit and push.
-- Intermediate commits may contain a "not available in this build yet" dispatch arm for a command whose phase has not landed. Each such arm is removed in the step that wires the command, and the final tree has none.
+- While the commands were being built, intermediate commits had temporary "not available in this build yet" dispatch arms. Each was removed in the step that wired its command; the final tree has none.
 
 ---
 
@@ -26,7 +26,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 - [x] **1.4** `feat(config): add validated atomic config with malformed-file backup` — `config.rs`
 - [x] **1.5** `feat(cli): add clap command tree with hidden worker` — `cli.rs` (after config, which defines `TerminalMode`)
 - [x] **1.6** `feat(setup): add work setup, --show and --reset` — `setup.rs`
-- [x] **1.7** `feat: add main dispatch skeleton` — `main.rs` (arms for the four commands and the worker say "not available in this build yet" until their phases wire them; `commands/mod.rs` and `services/mod.rs` are created together with their first real member)
+- [x] **1.7** `feat: add main dispatch skeleton` — `main.rs` (temporary "not available in this build yet" arms for the four commands and the worker, each removed when its phase wired it; `commands/mod.rs` and `services/mod.rs` were created together with their first real member)
 
 ## Phase 2 — Git service and `work ship`
 
@@ -73,7 +73,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 
 - [x] **7.1** `docs: write the full README`
 - [x] **7.2** `docs: add CONTRIBUTING and CHANGELOG`
-- [ ] **7.3** `docs(plan): mark implementation status and remove stale references`
+- [x] **7.3** `docs(plan): mark implementation status and remove stale references`
 
 ## Phase 8 — Release automation
 

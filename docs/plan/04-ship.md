@@ -1,7 +1,9 @@
 # 04 — `work ship` (Ship Git Changes)
 
 > **Responsibility:** safely commit the current repository changes and push the working branch. Nothing else.
-> **Module:** `src/scripts/ship.rs` · **Uses:** `services::git`, `ui`, `config`
+> **Module:** `src/commands/ship.rs` · **Uses:** `services::git`, `ui`, `config`
+
+> **Implemented in `src/commands/ship.rs`; the step order in §6 is authoritative.** The flow diagram and some details in §1–§5 come from the first design (for example the order "branch → stage → commit") and were superseded by ADR-002 F11: stage first, show what is staged, ask for the message, one confirmation, then branch/commit/push.
 
 Minimum Git: **2.25** (`switch`, `--pathspec-from-file`, porcelain v2).
 

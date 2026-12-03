@@ -1,7 +1,7 @@
 # 06 — `work agent` (Run Agy Prompt)
 
 > **Responsibility:** run one custom prompt through Agy and capture/copy its response.
-> **Module:** `src/scripts/agent.rs` · **Uses:** `services::runner` (and nothing else Agy-related), `services::git` (repo root only), `ui`
+> **Module:** `src/commands/agent.rs` · **Uses:** `services::agy_runner` (and nothing else Agy-related), `services::git` (repo root only), `ui`
 
 ## 1. Flow
 

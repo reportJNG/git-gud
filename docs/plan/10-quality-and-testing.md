@@ -64,7 +64,7 @@ cargo build --release && ls -lh target/release/work*      # size check vs 01 §5
 hyperfine 'work --version'                                 # startup check vs 01 §5 (optional)
 ```
 
-`#![forbid(unsafe_code)]` everywhere except the two tiny OS shims (Job Object, `prctl`), which carry `// SAFETY:` comments.
+The only `unsafe` block in the code base is the Linux `prctl(PR_SET_PDEATHSIG)` call in `services/agy_runner.rs`, which carries a `// SAFETY:` comment. There is no Windows `unsafe` code (no Job Object; see 15 F16).
 
 ## 6. Review checklist for every PR/commit
 
