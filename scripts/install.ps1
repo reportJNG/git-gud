@@ -64,8 +64,10 @@ function Get-DownloadedFile([string]$Url, [string]$Path) {
         Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing
     }
     catch {
+        # StrictMode throws on a missing property, and not every exception type has Response.
         $status = $null
-        if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+        $responseProperty = $_.Exception.PSObject.Properties['Response']
+        if ($responseProperty -and $responseProperty.Value) { $status = [int]$responseProperty.Value.StatusCode }
         if ($status -eq 404) {
             Stop-Install ("Not found: $Url`n" +
                 "No published release matches. Releases are published manually by the project owner; " +
