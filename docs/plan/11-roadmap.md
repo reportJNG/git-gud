@@ -14,7 +14,7 @@ Ground rules (every step):
 
 - [x] **0.1** `docs(plan): add ADR-002 final decisions superseding the Agy rule-set design` — 15
 - [x] **0.2** Runner, rebase, architecture, setup/config, ship/agent/ADR, install/release and risk docs rewritten to match — 05, 08, 02, 03, 01, 04, 06, 09, 12
-- [ ] **0.3** Roadmap + owner checklist, historical banners on the original spec and superseded plan notes, README/overview alignment — 11, 16, 13, 14, spec banner, 00, README
+- [x] **0.3** Roadmap + owner checklist, historical banners on the original spec and superseded plan notes, README/overview alignment — 11, 16, 13, 14, spec banner, 00, README
 
 Owner-only environment checks are **pending** (16 §A); source work does not wait for them.
 
