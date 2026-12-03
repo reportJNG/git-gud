@@ -1,63 +1,39 @@
-# 12 — Risks and Open Questions
+# 12 — Risks and Decisions
 
-> **Revised 2026-12-03** after the Agy research (13) and the owner's corrections (14).
+> **Rewritten 2026-12-03 per ADR-002 (15).** Every earlier open question is resolved in 15; none is waiting on the owner. What remains is **risk that only the owner's machines can confirm**, tracked as pending owner checks (16).
 
-## Corrected assumptions
+## Corrected assumptions (kept for the record)
 
 | Earlier assumption | Correction | Source |
 |---|---|---|
-| Inheriting stdin lets a human approve Agy permissions in print mode | Headless mode has **no** interactive approval. Anything not allowed is soft-denied: the run continues, exits 0, and prints a notice on stderr | 13 §1 [DOC] |
-| Exit code alone tells success | Exit 0 also covers soft-denied runs, so WORK also uses `result.status` and the denial notices | 13 §1–2 |
-| The prompt must be an argv element (size limits, `.cmd` quoting) | The prompt goes over stdin as one stream-json event. No argv limits | 13 §2 |
-| Agy output may be block-buffered | stream-json emits one event per line as the run progresses | 13 §2 |
-| The no-comments rule can only be a prompt instruction | Agy deny rules apply in every mode. WORK defines rule sets and installs them with consent | 13 §3 |
-| `--print-timeout` might be 5 min | The current default is `0s` (no limit). WORK passes no timeout flag | 13 §4 |
+| Inheriting stdin lets a human approve Agy permissions in print mode | Headless mode has **no** interactive approval; un-allowed actions are soft-denied and the run exits 0 | 13 §1 |
+| Exit code alone tells success | Exit 0 also covers soft-denied runs; WORK uses `result.status` + denial detection (+ Git post-check for rebase) | 05 §5 |
+| The prompt must be an argv element | One stream-json `user` event on stdin; no argv limits | 13 §2 |
+| WORK should install Agy deny/allow rule sets | **Dropped.** WORK never edits Agy settings (15 F3) | 15 |
 
 ## Risks
 
-| ID | Risk | Impact | Mitigation | Verify |
-|---|---|---|---|---|
-| R1 | Installed Agy predates stream-json flags | `work agent`/`rebase` can't start | Detect exit before `init`, then show stderr and suggest `agy update`; the README states the minimum version | P0-1 |
-| R2 | Soft-denials make a run "succeed" but do nothing useful | False sense of success | Denial detection and a warning (05 §5); the rebase post-check reads real Git state | P0-3 |
-| R3 | `CREATE_NEW_CONSOLE` + null stdio behaves differently under the Windows Terminal default-terminal handoff | Output lands in the wrong window or nowhere | Worker uses `CONOUT$`/`CONIN$` explicitly | P0-7 |
-| R4 | Denial notice wording changes between Agy versions | Missed denial warnings | Generic matching (`denied`, `denied_actions`, tool errors), with lines shown verbatim. The rebase post-check is the backstop | P0-3 |
-| R5 | Linux terminal emulators differ; new defaults (GNOME Console `kgx`, Ptyxis) aren't in the list | No window opens | The handshake reports it honestly; `auto`/`current` fallback. Add emulators only after checking their documented exec flags | P0-8 |
-| R6 | Git LFS repos: a local-reuse clone may need the network/LFS store | A local copy fails or lacks LFS files | Automatic retry as a network clone; `--no-reuse` | Phase 4 owner |
-| R7 | Repo pre-commit hooks run checks during `work ship` | Feels like "ship ran tests" | Documented: hooks are the repo's config. WORK never adds `--no-verify` silently | — |
-| R8 | Deny rules are patterns, not a sandbox (other tool names, unmatched command shapes) | A comment could still be posted in edge cases | Several layers (08 §7); the README recommends a GitHub identity without comment/review rights for hard guarantees | P0-5 |
-| R9 | Agy silently ignores rules it can't parse | A rule set looks "present" but does nothing | Owner validates every rule in P0-5. WORK says "present", never "enforced" | P0-5 |
-| R10 | Headless mode ignored `permissions.allow` `command(...)` rules in some versions (#548; maintainer says fixed) | `rebase-git-allow` has no effect, so git gets soft-denied | Documented minimum version; the denial is reported, never hidden | P0-6 |
-| R11 | Global Agy rules affect all the user's Agy sessions | Surprising denials elsewhere | Each set asked separately with that warning; the allow set defaults to No; backup kept | — |
-| R12 | Agy rewrites `settings.json` while `work setup` merges into it | Lost edit | Atomic write and a backup. The README says to run setup while Agy isn't open | — |
-| R13 | Project/Shared rule-scope files are undocumented | WORK can only check the global file | Rules elsewhere show as "not found in global settings (may exist in another scope)" | — |
-| R14 | Windows MSVC linker missing for a source install | Install fails | The installer explains; prebuilt-binary path once the owner publishes a release | Phase 6 |
-| R15 | Linux clipboard without helpers dies with the window | Copied text is lost | Prefer `wl-copy`/`xclip`/`xsel`, with an honest message | Phase 3 owner |
+| ID | Risk | Mitigation in the design | Pending owner check |
+|---|---|---|---|
+| R1 | Installed Agy predates stream-json flags | Agy exiting before `init` → show stderr + "run `agy update`"; README states the need for a stream-json-capable Agy. **No fallback to `--print`.** | P0-1 |
+| R2 | Soft-denied actions make a run "succeed" without doing the work | Denial detection → state `incomplete`; rebase post-check reads real Git state | P0-3 |
+| R3 | Agy ignores `permissions.allow` in headless mode on some versions (issue #548) | Reported as refusals; README tells the user to allow `git` in Agy's own `/permissions` and to `agy update` | P0-6 |
+| R4 | `CREATE_NEW_CONSOLE` + `CONOUT$`/`CONIN$` behaviour under Windows Terminal | Worker falls back to std streams if the console devices cannot be opened | P0-7 |
+| R5 | Linux terminal emulators differ (new defaults not in the list) | Config override; honest "no terminal found"; `--terminal current` | P0-8 |
+| R6 | Windows `.cmd` Agy shim refuses an argument | Error explains: set the real `agy.exe` via `work setup`; no shell is ever used | P0-2 |
+| R7 | Orphaned Agy after a force-killed worker on Windows (no Job Object) | Console close/Ctrl+C reach Agy too; documented limitation | P0-10 |
+| R8 | Repo commit hooks run checks during `work ship` | Documented: hooks are the repo's config; WORK never uses `--no-verify` | — |
+| R9 | The pre-prompt is an instruction, not a guarantee | Honest docs; WORK never calls GitHub write APIs; post-run Git verification; recommend a no-comment GitHub token and own Agy deny rules | — |
+| R10 | Git LFS repos: local-reuse clone may need the network | One automatic retry as a network clone; `--no-reuse` | P4-1 |
+| R11 | Linux clipboard helper missing | Honest "Not copied" + saved path | P0-12 |
+| R12 | Release workflow actions not SHA-pinned | Owner step in the release checklist | — |
+| R13 | `Cargo.lock` absent until the owner generates it | Release workflow fails fast with a clear message; docs list the step | — |
+| R14 | Nothing in this repository has been compiled or run | Everything is "unverified"; README states it; 16 lists the owner steps. **Expect a first `cargo build` to surface compile errors** | all |
 
-## Questions
+## Decisions that replaced the open questions
 
-### Resolved by the owner (2026-12-03)
+Q4 command name `work` → yes. Q6 configured base branch → preference, used only if it exists. Q7 no commits → stop. Q8 `--no-verify` → no. Q9 macOS → out of scope. Q10 `http://` → rejected. Q11 agent mode pin → none. Q12 Agy project-scope rules → dropped with the whole rule-set idea. See 15.
 
-| ID | Decision |
-|---|---|
-| Q1 | Rust approved. |
-| Q2 | Local-reuse cloning is on by default; `--no-reuse` stays. |
-| Q3 | Tag-triggered release builds for Windows and Linux, as **draft** releases. Publishing is owner-only. |
-| Q5 | The no-execution rule is absolute for the implementation agent. |
-| — | stream-json transport approved (D10). Permission-based enforcement approved (D11). |
+## Owner Phase 0 results
 
-### Still open (plan default applies if unanswered)
-
-| ID | Question | Default |
-|---|---|---|
-| Q4 | Command name stays `work` while the repo/package is `git-gud`? | Yes |
-| Q6 | Should a globally configured `base_branch` beat a repo's own `origin/HEAD`? | Config wins only if that branch exists in the repo |
-| Q7 | Should `work ship` in a repo with no commits create the first commit? | Stop with guidance |
-| Q8 | Add `ship --no-verify`? | Not in v1 |
-| Q9 | macOS later? | Out of scope (design doesn't block it) |
-| Q10 | Allow `http://` clone URLs? | Rejected |
-| Q11 | Should `work agent` also pin a mode (e.g. `accept-edits`) for predictability? | No: the user's Agy settings apply |
-| Q12 | Should WORK offer to write rule sets into the Agy **Project** scope (via `--project`) instead of Global, once its file format is documented? | Not in v1 (undocumented) |
-
-## Phase 0 results
-
-_To be filled in by the owner after running the checks in 11, Phase 0 (P0-1 … P0-11)._
+_Fill in as checks are run (16)._
