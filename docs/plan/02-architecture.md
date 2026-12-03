@@ -24,7 +24,8 @@ git-gud/
 │   ├── services/                  # Shared, non-entry-point code
 │   │   ├── mod.rs
 │   │   ├── git.rs                 # Safe git wrapper + porcelain parsers
-│   │   ├── agy.rs                 # The ONE Agy adapter: locate exe, build argv
+│   │   ├── agy.rs                 # The ONE Agy adapter: locate exe, fixed argv, stream-json events
+│   │   ├── agy_policy.rs          # Read Agy settings; install WORK rule sets (setup only, with consent)
 │   │   ├── runner.rs              # Shared Agy Runner used by agent + rebase
 │   │   ├── terminal.rs            # Open one new terminal (Windows / Linux) or report why not
 │   │   ├── sessions.rs            # Session dir create, atomic status, retention
@@ -54,10 +55,11 @@ main.rs ──► cli.rs
    │
    ├──► scripts/ship.rs ─────┐
    ├──► scripts/agent.rs ────┼──► services/runner.rs ──► agy.rs, terminal.rs, sessions.rs, clipboard.rs
-   ├──► scripts/rebase.rs ───┘            ▲
+   ├──► scripts/rebase.rs ───┘            ▲      (rebase also reads services/agy_policy.rs, read-only)
    ├──► scripts/workspace.rs ──► services/workspace_plan.rs
    │                    \__________ all scripts ──► services/git.rs, ui.rs, config.rs, safety.rs
-   └──► worker.rs (hidden) ──► sessions.rs, agy.rs, clipboard.rs
+   ├──► setup (in main CLI) ──► config.rs, services/agy_policy.rs
+   └──► worker.rs (hidden) ──► sessions.rs, agy.rs, clipboard.rs, git.rs (rebase post-check)
 ```
 
 Rules:
@@ -83,6 +85,10 @@ pub fn main(args: ShipArgs, cfg: &Config) -> Result<Outcome, WorkError>;
 ```
 
 `main.rs` calls this for `work ship`. For development, `cargo run -- ship` hits the same function (deviation D4).
+
+**Exactly four feature modules** — `ship.rs`, `agent.rs`, `workspace.rs`, `rebase.rs` — each with its own name, description, and independent command handler (`main`). `setup` is a small flow inside the main CLI, and `__worker` is the internal runner process; neither is a feature module. Adding a fifth feature module requires a written reason in this document first (spec 0.4).
+
+`services/agy_policy.rs` is a service, not a script. It is separate from `agy.rs` because it does a different job: it edits another program's settings file, with backups and consent. Keeping that file I/O out of the adapter keeps the adapter small and easy to audit.
 
 ## 4. Shared Agy Runner interface (the most important seam)
 
