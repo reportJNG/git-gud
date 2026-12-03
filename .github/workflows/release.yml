@@ -1,0 +1,125 @@
+# Release builds for WORK CLI.
+#
+# Triggered ONLY by pushing a version tag such as v0.1.0 (the owner does that by hand).
+# It builds the Windows and Linux binaries, writes SHA-256 checksums, and creates a DRAFT GitHub
+# Release. It never publishes: the owner reviews the draft and clicks Publish. There are no test or
+# lint jobs (owner decision) and no other triggers.
+#
+# Owner tasks that cannot be done from here:
+#   * commit Cargo.lock (run `cargo generate-lockfile` once) - this workflow fails without it;
+#   * pin the three first-party actions below to commit SHAs if you want fully immutable references.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: work.exe
+            archive: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            exe: work
+            archive: tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches Cargo.toml and that Cargo.lock exists
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -eu
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ -z "$version" ]; then
+            echo "::error::could not read the package version from Cargo.toml"
+            exit 1
+          fi
+          if [ "v$version" != "$REF_NAME" ]; then
+            echo "::error::the tag $REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          if [ ! -f Cargo.lock ]; then
+            echo "::error::Cargo.lock is missing. Run 'cargo generate-lockfile' and commit it before tagging."
+            exit 1
+          fi
+
+      - name: Install the musl toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Add the Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package and checksum
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.exe }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          set -eu
+          name="work-${TARGET}"
+          mkdir dist
+          cp "target/${TARGET}/release/${EXE}" README.md LICENSE dist/
+          if [ "$ARCHIVE" = "zip" ]; then
+            file="${name}.zip"
+            (cd dist && 7z a -tzip "../${file}" . > /dev/null)
+          else
+            file="${name}.tar.gz"
+            tar -czf "${file}" -C dist .
+          fi
+          sha256sum "${file}" > "${file}.sha256"
+          ls -l "${file}" "${file}.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            work-${{ matrix.target }}.${{ matrix.archive }}
+            work-${{ matrix.target }}.${{ matrix.archive }}.sha256
+          if-no-files-found: error
+
+  draft-release:
+    name: create the draft release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      # --draft keeps the release invisible until the owner publishes it by hand. CI never publishes.
+      - name: Create a DRAFT release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          ls -l out
+          gh release create "$TAG" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "$TAG" \
+            --notes "Draft created by CI from tag $TAG. Download and try both binaries, then publish this release by hand. See CHANGELOG.md."

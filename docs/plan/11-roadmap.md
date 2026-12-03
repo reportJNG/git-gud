@@ -77,7 +77,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 
 ## Phase 8 — Release automation
 
-- [ ] **8.1** `ci: add tag-triggered draft release workflow` — `.github/workflows/release.yml`
+- [x] **8.1** `ci: add tag-triggered draft release workflow` — `.github/workflows/release.yml`
 
 ---
 
