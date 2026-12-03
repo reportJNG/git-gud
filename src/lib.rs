@@ -7,3 +7,4 @@ pub mod errors;
 pub mod ui;
 pub mod paths;
 pub mod config;
+pub mod cli;
