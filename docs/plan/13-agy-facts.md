@@ -1,5 +1,7 @@
 # 13 — Agy Integration Facts (researched 2026-12-03)
 
+> **Status 2026-12-03:** still the factual basis for the runner. Note that the *permissions* facts (§3) are now only background: ADR-002 (15 F3) decided that WORK does **not** edit Agy settings or install rules.
+
 Every Agy design decision in this plan must trace back to a line in this file. **[DOC]** = official Antigravity documentation. **[ISSUE]** = user reports on GitHub (not authoritative). **[UNCLEAR]** = not documented; must be confirmed by the owner in Phase 0.
 
 Sources:

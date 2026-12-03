@@ -1,3 +1,5 @@
+> **HISTORICAL — SUPERSEDED.** This is the original Python-based product specification, kept for reference only. The implementation source of truth is `docs/plan/` (start at `00-overview.md`, final decisions in `15-final-decisions.md`). Python, pipx, `agy --print`, and the prompt-only enforcement described below no longer apply.
+
 # WORK CLI — Full Project Implementation Prompt
 
 > **Document purpose:** This is the complete product specification for building WORK CLI. Give this file to the coding agent responsible for implementing the project. It defines the product, the four scripts, architecture, Agy integration, installation, safety rules, and the exact restrictions the coding agent must follow while working.

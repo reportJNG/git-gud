@@ -2,7 +2,9 @@
 
 > **Project:** git-gud (ships the `work` command — "WORK CLI")
 > **Source contract:** [`docs/spec/WORK_CLI_SPEC.md`](../spec/WORK_CLI_SPEC.md)
-> **Status:** Planning — approved by the owner 2026-12-03 with corrections (see [14](14-planning-corrections.md)). No code exists yet.
+> **Status:** **Code-complete, owner-unverified** (branch `impl/work-cli`). Every roadmap step is written and committed; nothing has been compiled, tested, installed or run. Final decisions: [15](15-final-decisions.md). Owner checks, all pending: [16](16-owner-checklist.md).
+>
+> **Which documents govern:** 15 (final decisions), 02, 03, 05, 08, 09, 11, 12, 16 and the README describe the implementation. 04 §6 supersedes the older flow in 04 §1–§5. 01 is the original technology decision (its crate list is superseded by 15 §2). 13 is background research and 14 is the record of the earlier review; both are partly superseded by 15. `docs/spec/` is the original Python specification, kept as history only.
 
 ## What we are building
 
@@ -23,7 +25,7 @@ The spec says Python 3.11 + Typer + Rich + pipx. The owner's #1 requirement is *
 
 - ~1–3 ms startup instead of ~150–400 ms for a Typer/Rich Python CLI.
 - No Python, no pipx, no virtualenv on the user's machine — just one `work` / `work.exe` file.
-- Everything else in the spec (four scripts, Agy-only, terminal safety, no GUI/server/DB/telemetry, safety rules) is kept **unchanged**, except the owner-approved deviations D10–D12 (stream-json transport, Agy permission rule sets, draft-only release builds).
+- Everything else in the spec (four scripts, Agy-only, terminal safety, no GUI/server/DB/telemetry, safety rules) is kept **unchanged**, except the deviations D1–D10 and D12 in 01 and the final decisions in 15 (stream-json transport, always-prepended global pre-prompt, draft-only release builds).
 
 Full reasoning and every spec mapping is in [01-tech-decision.md](01-tech-decision.md).
 
@@ -45,7 +47,9 @@ Full reasoning and every spec mapping is in [01-tech-decision.md](01-tech-decisi
 | 11 | [roadmap](11-roadmap.md) | **Ordered implementation steps — one commit each** |
 | 12 | [risks-and-open-questions](12-risks-and-open-questions.md) | Corrected assumptions, risks, open questions, Phase 0 results |
 | 13 | [agy-facts](13-agy-facts.md) | Researched, sourced Agy facts every Agy decision must trace to |
-| 14 | [planning-corrections](14-planning-corrections.md) | Owner corrections of 2026-12-03 and where each is resolved |
+| 14 | [planning-corrections](14-planning-corrections.md) | Owner corrections of 2026-12-03 (partly superseded by 15) |
+| 15 | [final-decisions](15-final-decisions.md) | **ADR-002: the decisions that now govern implementation** |
+| 16 | [owner-checklist](16-owner-checklist.md) | Every check that only the owner can run (all pending) |
 
 If you only read one implementation document, read **11-roadmap.md** — it is the executable checklist.
 

@@ -33,7 +33,7 @@ Consequences:
 
 | Layer | Where | What |
 |---|---|---|
-| Unit | `#[cfg(test)]` beside code | porcelain v2 parser · base detection order · push-command table · branch-name pre-checks · commit cleanup flag · URL parser table · name validator · destination generator · duplicate detection · `~` expansion · prompt 1 MiB cap · Agy argv per profile (exact stream-json flags, `--mode accept-edits` only for rebase, never forbidden flags) · stream-json user-event encoding · NDJSON event parsing · denial detection · Agy rule-set install/merge/presence · Agy filename allow-list · session ID + retention · exit code + `result.status` → state mapping · ANSI strip · terminal argv table · rebase template fill · `gh` JSON parsing · post-check evaluation · config defaults/validation/unknown-field rejection |
+| Unit | `#[cfg(test)]` beside code | porcelain v2 parser · base detection order · push-command table · branch-name pre-checks · commit cleanup flag · URL parser table · name validator · destination generator · duplicate detection · `~` expansion · prompt 1 MiB cap · Agy argv per profile (exact stream-json flags, never forbidden flags) · stream-json user-event encoding · NDJSON event parsing · denial detection · Agy filename allow-list · session ID + retention · exit code + `result.status` → state mapping · ANSI strip · terminal argv table · rebase template fill · `gh` JSON parsing · post-check evaluation · config defaults/validation/unknown-field rejection |
 | Integration | `tests/*.rs` | Temp repo + local bare "remote": ship happy paths and stops; workspace execution with/without reuse; runner in `current` mode with a **fake agy** test binary (`tests/bin/fake_agy.rs` — reads one stdin event, emits scripted NDJSON/stderr/exit codes: SUCCESS, ERROR, no result, soft-denial notice, delta flood, early exit before `init`) |
 | Binary | `tests/cli.rs` (`assert_cmd`) | `work --help`, `--version`, no-subcommand help, `__worker` hidden, bad flags exit 2 |
 | Manual (owner) | checklist below | Real terminals, real clipboard, real Agy, real GitHub |
@@ -52,9 +52,7 @@ Windows (PowerShell, cmd, Windows Terminal) and one Linux desktop (GNOME or KDE)
 - [ ] `work ship` on main in a scratch repo → new branch, commit, pushed; `#123 msg` preserved.
 - [ ] `work workspace` 2×2 against a real GitHub repo; local copies have correct `origin`.
 - [ ] `work rebase` on a scratch PR with a deliberate conflict → no comment appears on the PR; post-check report is accurate.
-- [ ] With `no-github-writes` installed, ask `work agent` to run `gh pr comment …` on a scratch PR → Agy soft-denies it, the worker lists the denial, and no comment appears.
-- [ ] `work rebase` without `rebase-git-allow` → preflight warns, defaults to No; if forced, the worker reports the git denials and the post-check shows "not pushed".
-- [ ] `work setup` rule-set install: backup file created, existing Agy rules and keys untouched, re-run offers nothing new.
+- [ ] `work agent` with a task asking Agy to run `gh pr comment …` on a scratch PR: confirm no comment appears (Agy refuses and/or the pre-prompt stops it); the run shows any refusal and does not end `completed`.
 
 ## 5. Static quality (owner-run only)
 
@@ -66,7 +64,7 @@ cargo build --release && ls -lh target/release/work*      # size check vs 01 §5
 hyperfine 'work --version'                                 # startup check vs 01 §5 (optional)
 ```
 
-`#![forbid(unsafe_code)]` everywhere except the two tiny OS shims (Job Object, `prctl`), which carry `// SAFETY:` comments.
+The only `unsafe` block in the code base is the Linux `prctl(PR_SET_PDEATHSIG)` call in `services/agy_runner.rs`, which carries a `// SAFETY:` comment. There is no Windows `unsafe` code (no Job Object; see 15 F16).
 
 ## 6. Review checklist for every PR/commit
 

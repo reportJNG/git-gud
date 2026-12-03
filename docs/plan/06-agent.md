@@ -1,7 +1,7 @@
 # 06 — `work agent` (Run Agy Prompt)
 
 > **Responsibility:** run one custom prompt through Agy and capture/copy its response.
-> **Module:** `src/scripts/agent.rs` · **Uses:** `services::runner` (and nothing else Agy-related), `services::git` (repo root only), `ui`
+> **Module:** `src/commands/agent.rs` · **Uses:** `services::agy_runner` (and nothing else Agy-related), `services::git` (repo root only), `ui`
 
 ## 1. Flow
 
@@ -50,4 +50,4 @@ Prompt source precedence; 1 MiB cap; terminator parsing (`.` vs `..` vs ` .`); e
 
 ## 5. Permissions (revised 2026-12-03)
 
-`work agent` pins no `--mode`, so the user's own Agy settings decide what Agy may do. Headless mode cannot ask for approval (13 §1). Anything those settings don't allow is soft-denied, and the worker lists each denial after the response. WORK never passes `--dangerously-skip-permissions`. The global deny rule sets from `work setup` (`no-github-writes`, `no-destructive-git`) also apply to `work agent` runs when installed.
+`work agent` uses the same Agy argv as `work rebase` and pins no mode; the user's own Agy settings decide what Agy may do. Headless mode cannot ask for approval (13 §1), so anything not allowed is soft-denied; the worker lists each refusal and the run ends `incomplete`, never `completed`. WORK never edits Agy settings and never passes `--dangerously-skip-permissions`. `GLOBAL_PRE_PROMPT` is prepended automatically (05 §2).

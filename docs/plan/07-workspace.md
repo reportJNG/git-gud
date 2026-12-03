@@ -1,7 +1,7 @@
 # 07 — `work workspace` (Create Branch Workspaces)
 
 > **Responsibility:** create named workspaces and clone the selected branches into each one.
-> **Module:** `src/scripts/workspace.rs` (dialogue + execution) · `services/workspace_plan.rs` (pure: parsing, naming, validation, plan) · `services/git.rs` (clone)
+> **Module:** `src/commands/workspace.rs` (dialogue + execution) · `services/workspace_plan.rs` (pure: parsing, naming, validation, plan) · `services/git.rs` (clone)
 
 ## 1. Flow
 
@@ -87,8 +87,8 @@ pub struct Source { pub clone_url: String, pub branch: Option<String>, pub repo_
 3. For every workspace path and every destination path:
    - does not exist → OK
    - exists as a **file** → error
-   - existing **workspace directory** → ask: `[a]bort / [s]kip this workspace / [u]se it (only new clone folders are added; nothing inside is touched)`
-   - existing **destination** → ask: `[a]bort / [s]kip this clone`. Never overwrite, never delete.
+   - existing **workspace directory** → ask: "use it?" (only missing clone folders are added; nothing inside is touched). No = abort; nothing was created or cloned.
+   - existing **destination** → ask: "skip this clone?" (it is never overwritten or deleted). No = abort.
 4. Recompute totals after skips; if zero clones remain → nothing to do, exit 0.
 5. Only now show the plan and the single confirmation.
 

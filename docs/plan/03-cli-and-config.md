@@ -23,8 +23,8 @@ Global: `--help`, `--version`, `--no-color` (same as `NO_COLOR=1`).
 | `ship` | `-b, --branch <name>` · `-m, --message <msg>` · `-y, --yes` | Flags pre-answer prompts. `--yes` skips only the final confirmation, never safety stops. |
 | `agent` | `-p, --prompt <text>` (WORK flag; the prompt still reaches Agy over stdin, never argv) · `-f, --prompt-file <path>` · `--terminal <new\|current\|auto>` · `--no-copy` · `--cwd <dir>` | Piped stdin is accepted as the prompt when no flag is given and stdin is not a TTY. |
 | `workspace` | `--parent <dir>` · `--no-reuse` · `-y, --yes` | Everything else is interactive (spec flow). `--no-reuse` = literal network clone per destination. |
-| `rebase` | `--base <branch>` · `--remote <name>` · `--terminal <...>` · `--no-copy` · `-y, --yes` | `--base` skips PR/config detection. |
-| `setup` | `--show` · `--reset` | `--show` prints the config path, values, and which Agy rule sets are present. `--reset` backs up then recreates WORK's config (never Agy's). |
+| `rebase` | `--base <branch>` · `--base-remote <name>` · `--terminal <new|current|auto>` · `--no-copy` · `-y, --yes` | `--base` skips PR detection (and then needs the confirmation prompt even with `--yes`). `--base-remote` is for fork PRs. |
+| `setup` | `--show` · `--reset` | `--show` prints the config path and values. `--reset` backs up then recreates WORK's config. WORK never touches Agy's settings. |
 
 Keep the flag list this small. New flags need a concrete user story.
 
@@ -34,35 +34,22 @@ Keep the flag list this small. New flags need a concrete user story.
 WORK / SETUP
 
 Config file: C:\Users\me\AppData\Roaming\work-cli\config\config.json
+Agy: found on PATH → C:\Users\me\AppData\Local\agy\agy.exe
 
-? Agy executable [agy → C:\...\agy.exe]:          (Enter = keep PATH lookup)
 ? Terminal for Agy runs (new / current / auto) [new]:
-? Copy Agy output to clipboard? [Y/n]:
+? Linux terminal emulator override (empty = auto-detect) []:      (non-Windows only)
+? Copy Agy response to the clipboard? (Y/n):
 ? Default Git remote [origin]:
-? Base branch [main]:                               (detected from current repo when possible)
-? Workspace parent directory [~/workspaces]:
+? Default base branch (empty = auto-detect) []:
+? Workspace parent directory (empty = ~/workspaces) []:
 ? Keep how many recent Agy sessions? [10]:
 
 ✓ Saved.
-
-Agy permission rules  (Agy settings: C:\Users\me\.gemini\antigravity-cli\settings.json)
-Global Agy rules apply to ALL your Agy sessions, not only WORK.
-  no-github-writes    missing   blocks gh comment/review/edit, gh api, api.github.com, github MCP
-  no-destructive-git  missing   blocks push --force, reset --hard, clean, stash, ...
-  rebase-git-allow    missing   allows git commands (needed by `work rebase` in headless mode)
-? Add no-github-writes deny rules? (Y/n)          ← rules printed in full before asking
-? Add no-destructive-git deny rules? (Y/n)
-? Add rebase-git-allow allow rule? (y/N)
-✓ Backed up settings.json → settings.json.work-backup-1764790215123
-✓ Added 13 rules (existing rules untouched)
 ```
 
-Agy rule-set step (05 §3.2): each set asked separately; deny sets default Yes, the allow set defaults **No**; nothing is written without a Yes; backup + merge-only + atomic write; a malformed Agy settings file is never touched. Re-running setup only offers sets that are missing.
-
-Rules (spec §9):
-- Agy path: accept empty (use `PATH` lookup at runtime) or an absolute path that exists and is a file. Never run it. Never offer another agent.
-- Base branch: if run inside a repo, prefill from `refs/remotes/<remote>/HEAD`; else `main`.
-- No secrets asked, none stored.
+- **Agy executable override is asked only when auto-detection fails** (Agy not on `PATH`) or an override already exists. It must be an absolute path to an existing file named `agy`/`agy.exe`/`agy.cmd`/`agy.bat`. It is never executed by `setup`. Never offer another agent.
+- WORK configures **only itself**. It never reads or writes Agy's global/project/shared settings and stores no secrets.
+- Malformed existing config: copy to `config.json.bad-<unix-ms>`, show the parse error, then start from defaults (the original is never deleted).
 - `setup` is never auto-launched. Commands work with defaults when no config exists.
 
 ## 4. Config file
@@ -74,47 +61,29 @@ Location: `ProjectDirs::from("", "", "work-cli").config_dir()/config.json`
 | Windows | `%APPDATA%\work-cli\config\config.json` |
 | Linux | `$XDG_CONFIG_HOME/work-cli/config.json` (default `~/.config/work-cli/config.json`) |
 
-Schema v1 (identical to spec §9):
+Schema v1:
 
 ```json
 {
   "version": 1,
-  "agy": { "executable": "agy", "terminal_mode": "new", "copy_output": true },
-  "git": { "default_remote": "origin", "base_branch": "main" },
-  "workspace": { "base_directory": "~/workspaces" },
+  "agy": { "executable": null, "terminal_mode": "new", "terminal_executable": null, "copy_output": true },
+  "git": { "default_remote": "origin", "base_branch": null },
+  "workspace": { "base_directory": null },
   "sessions": { "retain": 10 }
 }
 ```
 
-Rust:
+Rust: every struct is `#[serde(default, deny_unknown_fields)]`, so missing keys get safe defaults and typos are reported. No `agent_provider`-style key can exist.
 
-```rust
-#[derive(Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Config { version: u32, agy: AgyCfg, git: GitCfg, workspace: WsCfg, sessions: SessCfg }
-```
-
-- `#[serde(default)]` → missing optional keys get safe defaults.
-- `deny_unknown_fields` → typos are surfaced, not ignored. No `agent_provider` key can ever exist.
-- Validation after parse: `terminal_mode ∈ {new,current,auto}`, `retain ∈ 1..=100`, remote name passes `git check-ref-format`-style rules, executable is `agy`/empty or an absolute path.
-- `git.base_branch` is `Option<String>` in Rust: `None` = "not configured, detect". When set, it is preferred (spec 5.5) **only if that branch exists in the current repo** (local or `<remote>/<name>`); otherwise detection runs and a one-line warning is shown. This stops one global setting from being wrong in repos that use `develop`/`master`. (See Q6 in 12.)
-
-### Malformed config
-
-1. Copy it to `config.json.bad-<unix-ms>` (never delete).
-2. Print the parse error with line/column.
-3. Interactive: ask "Recreate with defaults? [y/N]". Non-interactive: fail with exit 3 and the backup path.
-
-### Atomic write (shared helper `safety::atomic_write`)
-
-Write `config.json.tmp-<pid>` in the same directory → `flush` + `sync_all` → `rename` over the target (on Windows Rust's `fs::rename` uses `MoveFileExW(REPLACE_EXISTING)`). Used for config and session `status.json`.
+- Validation: `version == 1`, `retain ∈ 1..=100`, remote name non-empty, no whitespace, not starting with `-`; `agy.executable` absolute with an Agy file name; `base_branch` not starting with `-`.
+- `git.base_branch` is a **preference**: used only if the branch exists in the current repo (local or `<remote>/<name>`); otherwise detection runs and a one-line warning is shown (15 F15).
+- Atomic write (`paths::atomic_write`): temp file in the same directory → `sync_all` → `rename` over the target.
 
 ## 5. Other paths
 
 | Purpose | Source | Example (Linux) |
 |---|---|---|
 | Sessions | `cache_dir()/sessions/` | `~/.cache/work-cli/sessions/` |
-| Log (opt-in) | `data_local_dir()/work.log` | `~/.local/share/work-cli/work.log` |
 | Windows cache | `%LOCALAPPDATA%\work-cli\cache\sessions\` | |
 
-Directories are created only when first needed. Nothing is ever written into the user's repositories.
+Directories are created only when first needed. Nothing is written into the user's repositories.

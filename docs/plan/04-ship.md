@@ -1,7 +1,9 @@
 # 04 — `work ship` (Ship Git Changes)
 
 > **Responsibility:** safely commit the current repository changes and push the working branch. Nothing else.
-> **Module:** `src/scripts/ship.rs` · **Uses:** `services::git`, `ui`, `config`
+> **Module:** `src/commands/ship.rs` · **Uses:** `services::git`, `ui`, `config`
+
+> **Implemented in `src/commands/ship.rs`; the step order in §6 is authoritative.** The flow diagram and some details in §1–§5 come from the first design (for example the order "branch → stage → commit") and were superseded by ADR-002 F11: stage first, show what is staged, ask for the message, one confirmation, then branch/commit/push.
 
 Minimum Git: **2.25** (`switch`, `--pathspec-from-file`, porcelain v2).
 
@@ -138,3 +140,15 @@ stash · reset · clean · amend · squash · rebase · `--force` · push to bas
 
 Pure: porcelain v2 parser (all entry kinds, renames, unicode paths, `(initial)`, `(detached)`), push-command selection table, branch-name pre-checks.
 Integration (temp repo + bare remote): base→new branch happy path; feature branch with upstream; upstream pointing at base; `#`-prefixed message preserved; no-changes stop; detached stop; push failure leaves commit.
+
+## 6. Final step order (ADR-002 F11, supersedes the flow diagram's order)
+
+1. Preflight and show the changes (status preview).
+2. If on the base branch: ask for a feature branch name; validate with `git check-ref-format --branch`, local conflict, and best-effort remote conflict (`ls-remote`, `GIT_TERMINAL_PROMPT=0`; if it cannot be checked, warn and continue — the push will report the truth). **Not created yet.**
+3. **Stage** exactly the previewed paths (`add -A --pathspec-from-file`, literal pathspecs).
+4. **Show the staged result:** `diff --cached --name-status` plus `--stat`, warnings for paths that look like secrets or generated files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `node_modules/`, `target/`, `dist/`, `*.log`), offer the full `git diff --cached`. If the staged set contains paths that were not previewed, ask again.
+5. Ask for the commit message (`-m` pre-answers).
+6. **One confirmation** showing the whole plan. Cancel → "Nothing was committed. N paths remain staged (undo: `git restore --staged .`)."
+7. Create the branch if needed, commit (`--cleanup=whitespace -F -`, hooks run, never `--no-verify`), push (explicit remote and branch; `--set-upstream` unless the upstream is already exactly `<remote>/<branch>`), then verify that `HEAD` equals `<remote>/<branch>`.
+
+Extra preflight (ADR-002): `git var GIT_AUTHOR_IDENT` must succeed (missing identity → explain `git config user.name/user.email`); an unborn branch (no commits) stops with an explanation; ambiguous base (both `main` and `master`, no remote HEAD) stops instead of guessing.
