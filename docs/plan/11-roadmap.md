@@ -42,7 +42,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 - [x] **3.2** `feat(agy): add global pre-prompt, prompt composition, argv and user event` — `prompts/global_pre_prompt.md`, `services/agy_runner.rs` (pure part)
 - [x] **3.3** `feat(sessions): add session store, status, retention and UTC time` — `services/sessions.rs`
 - [x] **3.4** `feat(clipboard): add honest clipboard copy for Windows and Linux` — `services/clipboard.rs`
-- [ ] **3.5** `feat(terminal): open one new terminal on Windows and Linux` — `services/terminal.rs`
+- [x] **3.5** `feat(terminal): open one new terminal on Windows and Linux` — `services/terminal.rs`
 - [ ] **3.6** `feat(worker): add the session worker with rendering, signals and cleanup` — `worker.rs`
 - [ ] **3.7** `feat(runner): add shared run orchestration with terminal modes and handshake` — `services/agy_runner.rs` (run)
 - [ ] **3.8** `feat(agent): implement work agent and wire agent and worker dispatch` — `commands/agent.rs`
