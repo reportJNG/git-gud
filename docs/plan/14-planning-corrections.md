@@ -1,5 +1,7 @@
 # 14 — Planning Corrections (owner review, 2026-12-03)
 
+> **Superseded in part by ADR-002 (15):** correction 5 (Agy rule sets and rebase `accept-edits`) was replaced by the always-prepended global pre-prompt, honest enforcement layers, and post-run Git verification. The other corrections stand.
+
 The owner approved Rust and the overall architecture and asked for nine corrections before implementation starts. Each one is listed below with its resolution and where it lives in the plan. **Implementation must not start until these are reflected; they are.**
 
 | # | Owner correction | Resolution | Where |
