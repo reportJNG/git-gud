@@ -1,0 +1,5 @@
+//! Shared services used by the four feature commands.
+//!
+//! Services return data or errors and never prompt the user.
+
+pub mod git;

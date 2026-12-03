@@ -1,0 +1,446 @@
+//! The single Git process boundary.
+//!
+//! Responsibility: run the user's installed `git` safely (argument arrays, never a shell, always an
+//! explicit working directory) and parse its machine-readable output. Everything that talks to Git
+//! goes through `run_git` / `run_git_inherit`. Credential helpers, SSH keys and hooks keep working
+//! because WORK uses the real `git` executable. Parsers are pure functions so they can be tested
+//! without a repository.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+
+use crate::errors::{io_err, Result, WorkError};
+
+// ───────────────────────────── process boundary ─────────────────────────────
+
+#[derive(Debug)]
+pub struct GitOutput {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+impl GitOutput {
+    pub fn success(&self) -> bool {
+        self.code == 0
+    }
+
+    /// Standard output as text with trailing whitespace removed.
+    pub fn stdout_text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).trim_end().to_string()
+    }
+}
+
+fn spawn_error(e: io::Error) -> WorkError {
+    if e.kind() == io::ErrorKind::NotFound {
+        WorkError::MissingTool(
+            "Git was not found on PATH. Install Git (https://git-scm.com/downloads) and open a new terminal."
+                .to_string(),
+        )
+    } else {
+        WorkError::Io {
+            context: "starting git".to_string(),
+            source: e,
+        }
+    }
+}
+
+fn describe(args: &[&str]) -> String {
+    args.iter().take(4).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// Run `git <args>` in `cwd`, capturing output. A non-zero exit is **not** an error here; only
+/// failing to start Git is.
+pub fn run_git(
+    cwd: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    envs: &[(&str, &str)],
+) -> Result<GitOutput> {
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .current_dir(cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    let mut child = cmd.spawn().map_err(spawn_error)?;
+    if let Some(data) = stdin {
+        if let Some(mut pipe) = child.stdin.take() {
+            let data = data.to_vec();
+            // Written on a thread so a chatty git can never deadlock against a full pipe.
+            std::thread::spawn(move || {
+                let _ = pipe.write_all(&data);
+            });
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(io_err("waiting for git"))?;
+    Ok(GitOutput {
+        code: out.status.code().unwrap_or(-1),
+        stdout: out.stdout,
+        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    })
+}
+
+/// Like `run_git` but a non-zero exit becomes `WorkError::Git`.
+pub fn run_git_ok(cwd: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<GitOutput> {
+    let out = run_git(cwd, args, stdin, &[])?;
+    if out.success() {
+        Ok(out)
+    } else {
+        Err(WorkError::Git {
+            cmd: describe(args),
+            code: out.code,
+            stderr: out.stderr,
+        })
+    }
+}
+
+/// Run git with the terminal's own stdin/stdout/stderr, for commands that show progress or may ask
+/// for credentials (push, clone, fetch). Returns the exit code.
+pub fn run_git_inherit(cwd: &Path, args: &[&str]) -> Result<i32> {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .status()
+        .map_err(spawn_error)?;
+    Ok(status.code().unwrap_or(-1))
+}
+
+/// Paths are passed to Git as UTF-8 text.
+pub fn path_str(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(|| {
+        WorkError::Invalid(format!(
+            "path {} is not valid UTF-8, which WORK needs to pass it to Git",
+            path.display()
+        ))
+    })
+}
+
+// ───────────────────────────── status parsing ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    Branch(String),
+    Detached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    Ordinary,
+    Renamed,
+    Unmerged,
+    Untracked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusEntry {
+    pub kind: EntryKind,
+    /// Index (staged) state letter; `.` = unchanged.
+    pub index: char,
+    /// Working-tree state letter; `.` = unchanged.
+    pub worktree: char,
+    pub path: String,
+    /// Original path of a rename/copy.
+    pub orig_path: Option<String>,
+}
+
+impl StatusEntry {
+    pub fn is_staged(&self) -> bool {
+        matches!(self.kind, EntryKind::Ordinary | EntryKind::Renamed) && self.index != '.'
+    }
+
+    /// Two-letter label like `git status --short` (`??` for untracked).
+    pub fn label(&self) -> String {
+        if self.kind == EntryKind::Untracked {
+            return "??".to_string();
+        }
+        let show = |c: char| if c == '.' { ' ' } else { c };
+        format!("{}{}", show(self.index), show(self.worktree))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// Commit id of HEAD; `None` for a repository without commits.
+    pub oid: Option<String>,
+    pub head: Head,
+    /// e.g. `origin/feature`.
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub entries: Vec<StatusEntry>,
+}
+
+impl Status {
+    pub fn branch(&self) -> Option<&str> {
+        match &self.head {
+            Head::Branch(name) => Some(name),
+            Head::Detached => None,
+        }
+    }
+
+    /// Anything other than untracked files (staged, unstaged or unmerged changes).
+    pub fn has_tracked_changes(&self) -> bool {
+        self.entries.iter().any(|e| e.kind != EntryKind::Untracked)
+    }
+
+    pub fn has_unmerged(&self) -> bool {
+        self.entries.iter().any(|e| e.kind == EntryKind::Unmerged)
+    }
+
+    pub fn untracked(&self) -> Vec<&StatusEntry> {
+        self.entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::Untracked)
+            .collect()
+    }
+
+    /// Every path that `git add -A` must be given to stage all these changes (both sides of a rename).
+    pub fn change_paths(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for entry in &self.entries {
+            paths.push(entry.path.clone());
+            if let Some(orig) = &entry.orig_path {
+                paths.push(orig.clone());
+            }
+        }
+        paths
+    }
+}
+
+/// Parse `git status --porcelain=v2 --branch -z` output.
+pub fn parse_status_v2(bytes: &[u8]) -> Result<Status> {
+    let text = String::from_utf8_lossy(bytes);
+    let records: Vec<&str> = text.split('\0').filter(|r| !r.is_empty()).collect();
+    let mut oid: Option<String> = None;
+    let mut head: Option<Head> = None;
+    let mut upstream: Option<String> = None;
+    let mut ahead = 0u32;
+    let mut behind = 0u32;
+    let mut entries = Vec::new();
+
+    let bad = |rec: &str| WorkError::Failed(format!("unexpected line from git status: {rec:?}"));
+
+    let mut i = 0;
+    while i < records.len() {
+        let rec = records[i];
+        i += 1;
+        if let Some(rest) = rec.strip_prefix("# ") {
+            let mut it = rest.splitn(2, ' ');
+            let key = it.next().unwrap_or("");
+            let value = it.next().unwrap_or("");
+            match key {
+                "branch.oid" => {
+                    oid = if value == "(initial)" {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    }
+                }
+                "branch.head" => {
+                    head = Some(if value == "(detached)" {
+                        Head::Detached
+                    } else {
+                        Head::Branch(value.to_string())
+                    })
+                }
+                "branch.upstream" => upstream = Some(value.to_string()),
+                "branch.ab" => {
+                    for token in value.split_whitespace() {
+                        if let Some(n) = token.strip_prefix('+') {
+                            ahead = n.parse().unwrap_or(0);
+                        } else if let Some(n) = token.strip_prefix('-') {
+                            behind = n.parse().unwrap_or(0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        let kind_char = rec.chars().next().ok_or_else(|| bad(rec))?;
+        match kind_char {
+            '1' | '2' | 'u' => {
+                let (fields, kind) = match kind_char {
+                    '1' => (9usize, EntryKind::Ordinary),
+                    '2' => (10, EntryKind::Renamed),
+                    _ => (11, EntryKind::Unmerged),
+                };
+                let parts: Vec<&str> = rec.splitn(fields, ' ').collect();
+                if parts.len() < fields {
+                    return Err(bad(rec));
+                }
+                let mut xy = parts[1].chars();
+                let index = xy.next().ok_or_else(|| bad(rec))?;
+                let worktree = xy.next().ok_or_else(|| bad(rec))?;
+                let path = parts[fields - 1].to_string();
+                let orig_path = if kind == EntryKind::Renamed {
+                    let orig = records.get(i).ok_or_else(|| bad(rec))?;
+                    i += 1;
+                    Some((*orig).to_string())
+                } else {
+                    None
+                };
+                entries.push(StatusEntry {
+                    kind,
+                    index,
+                    worktree,
+                    path,
+                    orig_path,
+                });
+            }
+            '?' => {
+                let path = rec.get(2..).ok_or_else(|| bad(rec))?.to_string();
+                entries.push(StatusEntry {
+                    kind: EntryKind::Untracked,
+                    index: '?',
+                    worktree: '?',
+                    path,
+                    orig_path: None,
+                });
+            }
+            '!' => {} // ignored files are never requested; skip defensively
+            _ => return Err(bad(rec)),
+        }
+    }
+
+    let head = head.ok_or_else(|| WorkError::Failed("git status did not report a branch".to_string()))?;
+    Ok(Status {
+        oid,
+        head,
+        upstream,
+        ahead,
+        behind,
+        entries,
+    })
+}
+
+/// Name of a merge/rebase/cherry-pick/revert that is still in progress, from the git directory.
+pub fn operation_in_progress(git_dir: &Path) -> Option<&'static str> {
+    let checks: [(&str, &str); 5] = [
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ];
+    checks
+        .iter()
+        .find(|(entry, _)| git_dir.join(entry).exists())
+        .map(|(_, name)| *name)
+}
+
+/// Resolved repository location.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoInfo {
+    pub root: PathBuf,
+    pub git_dir: PathBuf,
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    fn fixture(records: &[&str]) -> Vec<u8> {
+        let mut s = records.join("\0");
+        s.push('\0');
+        s.into_bytes()
+    }
+
+    #[test]
+    fn parses_branch_headers_and_every_entry_kind() {
+        let bytes = fixture(&[
+            "# branch.oid abc123",
+            "# branch.head feat/x",
+            "# branch.upstream origin/feat/x",
+            "# branch.ab +2 -1",
+            "1 .M N... 100644 100644 100644 aaa bbb src/a.rs",
+            "1 A. N... 000000 100644 100644 000 bbb new file.txt",
+            "2 R. N... 100644 100644 100644 aaa bbb R100 new/name.rs",
+            "old/name.rs",
+            "u UU N... 100644 100644 100644 100644 a b c conflict.txt",
+            "? untracked.txt",
+        ]);
+        let st = parse_status_v2(&bytes).unwrap();
+        assert_eq!(st.oid.as_deref(), Some("abc123"));
+        assert_eq!(st.branch(), Some("feat/x"));
+        assert_eq!(st.upstream.as_deref(), Some("origin/feat/x"));
+        assert_eq!((st.ahead, st.behind), (2, 1));
+        assert_eq!(st.entries.len(), 5);
+
+        assert_eq!(st.entries[0].path, "src/a.rs");
+        assert!(!st.entries[0].is_staged());
+        assert_eq!(st.entries[0].label(), " M");
+
+        assert_eq!(st.entries[1].path, "new file.txt");
+        assert!(st.entries[1].is_staged());
+
+        assert_eq!(st.entries[2].kind, EntryKind::Renamed);
+        assert_eq!(st.entries[2].path, "new/name.rs");
+        assert_eq!(st.entries[2].orig_path.as_deref(), Some("old/name.rs"));
+
+        assert_eq!(st.entries[3].kind, EntryKind::Unmerged);
+        assert_eq!(st.entries[3].path, "conflict.txt");
+
+        assert_eq!(st.entries[4].kind, EntryKind::Untracked);
+        assert_eq!(st.entries[4].label(), "??");
+
+        assert!(st.has_tracked_changes());
+        assert!(st.has_unmerged());
+        assert_eq!(st.untracked().len(), 1);
+        let paths = st.change_paths();
+        assert!(paths.contains(&"old/name.rs".to_string()));
+        assert!(paths.contains(&"new/name.rs".to_string()));
+    }
+
+    #[test]
+    fn detached_head_and_initial_commit() {
+        let detached = parse_status_v2(&fixture(&["# branch.oid abc", "# branch.head (detached)"])).unwrap();
+        assert_eq!(detached.head, Head::Detached);
+        assert_eq!(detached.branch(), None);
+
+        let unborn = parse_status_v2(&fixture(&["# branch.oid (initial)", "# branch.head main"])).unwrap();
+        assert_eq!(unborn.oid, None);
+        assert_eq!(unborn.branch(), Some("main"));
+        assert!(!unborn.has_tracked_changes());
+    }
+
+    #[test]
+    fn clean_repository_has_no_entries() {
+        let st = parse_status_v2(&fixture(&["# branch.oid abc", "# branch.head main"])).unwrap();
+        assert!(st.entries.is_empty());
+        assert!(!st.has_tracked_changes());
+    }
+
+    #[test]
+    fn missing_branch_header_and_garbage_are_errors() {
+        assert!(parse_status_v2(&fixture(&["? file"])).is_err());
+        assert!(parse_status_v2(&fixture(&["# branch.head main", "Z what"])).is_err());
+        assert!(parse_status_v2(&fixture(&["# branch.head main", "1 .M too short"])).is_err());
+    }
+
+    #[test]
+    fn operation_detection_looks_at_the_git_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(operation_in_progress(dir.path()), None);
+        std::fs::create_dir(dir.path().join("rebase-merge")).unwrap();
+        assert_eq!(operation_in_progress(dir.path()), Some("rebase"));
+        std::fs::remove_dir(dir.path().join("rebase-merge")).unwrap();
+        std::fs::write(dir.path().join("MERGE_HEAD"), "x").unwrap();
+        assert_eq!(operation_in_progress(dir.path()), Some("merge"));
+    }
+}
