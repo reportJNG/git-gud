@@ -1178,3 +1178,212 @@ mod clone_tests {
         ));
     }
 }
+
+// ───────────────────────────── rebase post-run report ─────────────────────────────
+
+/// Read-only facts about the repository after `work rebase` ran. WORK trusts these, not what Agy said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseReport {
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    /// `rebase`, `merge`, ... when one is still in progress.
+    pub operation: Option<String>,
+    pub tracked_changes: bool,
+    /// `None` = the base ref could not be found to compare against.
+    pub on_top_of_base: Option<bool>,
+    /// Commit of `<push_remote>/<upstream_branch>` after a best-effort fetch.
+    pub remote_sha: Option<String>,
+    /// Set when the fetch failed (the remote-tracking ref may then be stale).
+    pub fetch_note: Option<String>,
+}
+
+/// Inspect the repository after Agy exited. Only read-only commands, plus one best-effort
+/// `git fetch` (never prompting for credentials) so the remote-tracking ref is current.
+pub fn rebase_report(root: &Path, expect: &RebaseExpect) -> Result<RebaseReport> {
+    let repo = repo_info(root)?;
+    let st = status(&repo.root)?;
+    let operation = operation_in_progress(&repo.git_dir).map(str::to_string);
+
+    let fetch = run_git(
+        &repo.root,
+        &["fetch", "--quiet", &expect.push_remote],
+        None,
+        &[("GIT_TERMINAL_PROMPT", "0")],
+    )?;
+    let fetch_note = if fetch.success() {
+        None
+    } else {
+        Some(
+            fetch
+                .stderr
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("git fetch failed")
+                .to_string(),
+        )
+    };
+
+    let base_ref = format!("refs/remotes/{}/{}", expect.base_remote, expect.base_branch);
+    let on_top_of_base = if rev_parse_opt(&repo.root, &base_ref)?.is_some() {
+        Some(is_ancestor(&repo.root, &base_ref, "HEAD")?)
+    } else {
+        None
+    };
+    let remote_ref = format!("refs/remotes/{}/{}", expect.push_remote, expect.upstream_branch);
+    Ok(RebaseReport {
+        branch: st.branch().map(str::to_string),
+        head: rev_parse_opt(&repo.root, "HEAD")?,
+        operation,
+        tracked_changes: st.has_tracked_changes(),
+        on_top_of_base,
+        remote_sha: rev_parse_opt(&repo.root, &remote_ref)?,
+        fetch_note,
+    })
+}
+
+/// Everything that contradicts "the rebase was done and pushed". Empty = the state supports it.
+pub fn evaluate_report(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
+    let mut problems = Vec::new();
+    match &r.branch {
+        Some(b) if *b == expect.branch => {}
+        Some(b) => problems.push(format!("the current branch is {b}, expected {}", expect.branch)),
+        None => problems.push("HEAD is detached".to_string()),
+    }
+    if let Some(op) = &r.operation {
+        problems.push(format!("a {op} is still in progress"));
+    }
+    if r.tracked_changes {
+        problems.push("there are uncommitted or unmerged changes".to_string());
+    }
+    let base = format!("{}/{}", expect.base_remote, expect.base_branch);
+    match r.on_top_of_base {
+        Some(true) => {}
+        Some(false) => problems.push(format!("the branch is not on top of {base}")),
+        None => problems.push(format!("{base} was not found, so the rebase cannot be checked")),
+    }
+    let target = format!("{}/{}", expect.push_remote, expect.upstream_branch);
+    match (&r.head, &r.remote_sha) {
+        (Some(h), Some(remote)) if h == remote => {}
+        (_, Some(_)) => problems.push(format!("HEAD is not pushed: {target} points at a different commit")),
+        (_, None) => problems.push(format!("{target} was not found, so the push cannot be checked")),
+    }
+    problems
+}
+
+/// The report as lines for the window and `status.json`.
+pub fn report_lines(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
+    let base = format!("{}/{}", expect.base_remote, expect.base_branch);
+    let target = format!("{}/{}", expect.push_remote, expect.upstream_branch);
+    let head = r.head.as_deref().map(short_sha).unwrap_or("?");
+    let mut lines = vec![
+        format!(
+            "Branch:                {}   HEAD {head} (was {})",
+            r.branch.as_deref().unwrap_or("(detached)"),
+            short_sha(&expect.head_before)
+        ),
+        format!(
+            "Rebase in progress:    {}",
+            match &r.operation {
+                Some(op) => format!("yes ({op})"),
+                None => "no".to_string(),
+            }
+        ),
+        format!(
+            "Working tree:          {}",
+            if r.tracked_changes { "has uncommitted or unmerged changes" } else { "clean" }
+        ),
+        format!(
+            "On top of {base}: {}",
+            match r.on_top_of_base {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "unknown",
+            }
+        ),
+        format!(
+            "Pushed to {target}: {}",
+            match (&r.head, &r.remote_sha) {
+                (Some(h), Some(remote)) if h == remote => "yes (same commit as HEAD)",
+                (_, Some(_)) => "no (different commit)",
+                (_, None) => "unknown",
+            }
+        ),
+    ];
+    if let Some(note) = &r.fetch_note {
+        lines.push(format!("Note: could not refresh {target} ({note}); the push check may be out of date"));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod rebase_report_tests {
+    use super::*;
+
+    fn expect() -> RebaseExpect {
+        RebaseExpect {
+            branch: "feat".into(),
+            push_remote: "origin".into(),
+            upstream_branch: "feat".into(),
+            base_remote: "origin".into(),
+            base_branch: "main".into(),
+            head_before: "9f8e7d6aaaaaaaa".into(),
+        }
+    }
+
+    fn good() -> RebaseReport {
+        RebaseReport {
+            branch: Some("feat".into()),
+            head: Some("1a2b3c4dddd".into()),
+            operation: None,
+            tracked_changes: false,
+            on_top_of_base: Some(true),
+            remote_sha: Some("1a2b3c4dddd".into()),
+            fetch_note: None,
+        }
+    }
+
+    #[test]
+    fn a_finished_pushed_rebase_has_no_problems() {
+        assert!(evaluate_report(&expect(), &good()).is_empty());
+    }
+
+    #[test]
+    fn every_contradiction_is_reported() {
+        let e = expect();
+        let cases: Vec<(RebaseReport, &str)> = vec![
+            (RebaseReport { branch: Some("other".into()), ..good() }, "current branch is other"),
+            (RebaseReport { branch: None, ..good() }, "detached"),
+            (RebaseReport { operation: Some("rebase".into()), ..good() }, "rebase is still in progress"),
+            (RebaseReport { tracked_changes: true, ..good() }, "uncommitted or unmerged"),
+            (RebaseReport { on_top_of_base: Some(false), ..good() }, "not on top of origin/main"),
+            (RebaseReport { on_top_of_base: None, ..good() }, "cannot be checked"),
+            (RebaseReport { remote_sha: Some("different".into()), ..good() }, "not pushed"),
+            (RebaseReport { remote_sha: None, ..good() }, "push cannot be checked"),
+        ];
+        for (report, needle) in cases {
+            let problems = evaluate_report(&e, &report).join(" | ");
+            assert!(problems.contains(needle), "{needle} not in {problems}");
+        }
+    }
+
+    #[test]
+    fn several_problems_are_all_listed() {
+        let report = RebaseReport {
+            operation: Some("rebase".into()),
+            tracked_changes: true,
+            remote_sha: Some("x".into()),
+            ..good()
+        };
+        assert_eq!(evaluate_report(&expect(), &report).len(), 3);
+    }
+
+    #[test]
+    fn report_lines_are_readable_and_mention_a_stale_fetch() {
+        let mut report = good();
+        report.fetch_note = Some("could not resolve host".into());
+        let lines = report_lines(&expect(), &report);
+        assert!(lines[0].contains("feat") && lines[0].contains("1a2b3c4") && lines[0].contains("9f8e7d6"));
+        assert!(lines.iter().any(|l| l.contains("Pushed to origin/feat: yes")));
+        assert!(lines.iter().any(|l| l.contains("could not resolve host")));
+    }
+}

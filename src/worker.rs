@@ -23,6 +23,7 @@ use crate::paths;
 use crate::services::agy_events::{self, AgyResult, Event, RunFacts, RunState};
 use crate::services::agy_runner::{self, GLOBAL_PRE_PROMPT};
 use crate::services::clipboard::{self, CopyResult};
+use crate::services::git;
 use crate::services::sessions::{self, Request, Session, SessionState, Status};
 
 /// Seconds Agy gets to stop after the first interrupt before it is killed.
@@ -172,7 +173,7 @@ pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
     let interrupted = SIGNALS.load(Ordering::SeqCst) > 0;
 
     // ── decide the outcome from facts ──────────────────────────────────────
-    let outcome = agy_events::evaluate(&RunFacts {
+    let mut outcome = agy_events::evaluate(&RunFacts {
         exit_code: exit,
         interrupted,
         saw_init: data.saw_init,
@@ -180,6 +181,43 @@ pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
         denials: data.denials.len(),
         stderr: &data.stderr_text,
     });
+
+    // ── rebase only: check the real repository state; Agy's words are not enough ──
+    if let Some(expect) = &request.post_check {
+        tee.line("");
+        tee.line("Repository check (read-only):");
+        match git::rebase_report(&cwd, expect) {
+            Ok(report) => {
+                for line in git::report_lines(expect, &report) {
+                    tee.line(&format!("  {line}"));
+                    status.post_check.push(line);
+                }
+                let problems = git::evaluate_report(expect, &report);
+                if outcome.state == RunState::Completed && !problems.is_empty() {
+                    outcome = agy_events::Outcome {
+                        state: RunState::Failed,
+                        reason: format!(
+                            "Agy reported success, but the repository state does not support it: {}",
+                            problems.join("; ")
+                        ),
+                    };
+                } else if !problems.is_empty() {
+                    for problem in &problems {
+                        tee.warn(problem);
+                    }
+                }
+            }
+            Err(e) => {
+                tee.warn(&format!("could not inspect the repository: {e}"));
+                if outcome.state == RunState::Completed {
+                    outcome = agy_events::Outcome {
+                        state: RunState::Failed,
+                        reason: format!("Agy reported success, but the result could not be verified: {e}"),
+                    };
+                }
+            }
+        }
+    }
 
     let text = agy_events::final_text(data.result.as_ref(), &data.streamed);
     if data.streamed.is_empty() && !text.trim().is_empty() {
