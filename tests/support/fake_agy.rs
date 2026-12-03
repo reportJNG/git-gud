@@ -13,10 +13,17 @@
 //!   noresult  init, then exit 0 without a result
 //!   early     "unknown flag" on stderr and exit 2, before any event
 //!   flood     2000 streamed text events
+//!   rebase    (chosen when the task is the `work rebase` template) really runs `git rebase` and the
+//!             pinned `--force-with-lease` push; a file `.fake-agy-skip` in the repository makes it
+//!             do nothing while still reporting success
 
 use std::io::{Read, Write};
+use std::process::Command;
 
 use serde_json::{json, Value};
+
+/// The first line of the rebase task template; selects the `rebase` scenario.
+const REBASE_TASK_START: &str = "You are updating an existing pull request branch";
 
 const EXPECTED_ARGS: [&str; 6] = [
     "--input-format",
@@ -79,6 +86,59 @@ fn extract_task(content: &str) -> Option<String> {
     Some(lines[begin + 1..end].join("\n"))
 }
 
+fn git_ok(args: &[&str]) -> Result<(), String> {
+    let out = Command::new("git")
+        .args(args)
+        .output()
+        .map_err(|e| format!("could not start git: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+fn first_token(text: &str) -> &str {
+    text.split_whitespace().next().unwrap_or("")
+}
+
+/// Behaves like a careful Agy given the rebase task: reads the facts from the filled template, then
+/// really runs `git rebase` and the pinned `--force-with-lease` push in the current directory. If a
+/// file named `.fake-agy-skip` exists it does nothing (and still reports success), so tests can
+/// check that WORK does not believe a success that the repository contradicts.
+fn fake_rebase(task: &str) -> Result<String, String> {
+    if std::path::Path::new(".fake-agy-skip").exists() {
+        return Ok("fake agy: skipped the rebase on purpose".to_string());
+    }
+    let field = |prefix: &str| -> Result<String, String> {
+        task.lines()
+            .find_map(|l| l.strip_prefix(prefix))
+            .map(str::to_string)
+            .ok_or_else(|| format!("the task has no line starting with {prefix:?}"))
+    };
+    let base = field("- Base branch: ")?;
+    let base = first_token(&base).to_string();
+    let feature = field("- Feature branch: ")?;
+    let feature = first_token(&feature).to_string();
+    let push_line = field("- Push target: ")?;
+    let target = first_token(&push_line).to_string();
+    let sha = push_line
+        .split("pointed at ")
+        .nth(1)
+        .map(first_token)
+        .unwrap_or("")
+        .to_string();
+    let (remote, upstream_branch) = target
+        .split_once('/')
+        .ok_or_else(|| format!("unexpected push target {target:?}"))?;
+
+    git_ok(&["rebase", &base])?;
+    let lease = format!("--force-with-lease=refs/heads/{upstream_branch}:{sha}");
+    let refspec = format!("{feature}:{upstream_branch}");
+    git_ok(&["push", &lease, remote, &refspec])?;
+    Ok("rebased and pushed (fake)".to_string())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args_ok = args.len() == EXPECTED_ARGS.len() + 1
@@ -108,9 +168,26 @@ fn main() {
     let content = event["message"]["content"].as_str().unwrap_or("").to_string();
     let pre_prompt_first = content.starts_with(PRE_PROMPT_START);
     let task = extract_task(&content).unwrap_or_default();
-    let scenario = task.lines().next().unwrap_or("").trim().to_string();
+    let scenario = if task.starts_with(REBASE_TASK_START) {
+        "rebase".to_string()
+    } else {
+        task.lines().next().unwrap_or("").trim().to_string()
+    };
 
     match scenario.as_str() {
+        "rebase" => {
+            init();
+            match fake_rebase(&task) {
+                Ok(summary) => {
+                    delta(0, &summary);
+                    result("SUCCESS", Some(&summary), None);
+                }
+                Err(why) => {
+                    result("ERROR", None, Some(&why));
+                    std::process::exit(1);
+                }
+            }
+        }
         "success" => {
             init();
             delta(0, "working");

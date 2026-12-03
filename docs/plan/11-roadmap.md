@@ -62,7 +62,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 - [x] **5.2** `feat(github): add read-only PR discovery via gh pr view` — `services/github.rs`
 - [x] **5.3** (worker hook included) `feat(git): add rebase post-run report and evaluation`
 - [x] **5.4** `feat(rebase): implement work rebase on the shared runner and wire its dispatch` — `commands/rebase.rs`
-- [ ] **5.5** `test(rebase): add preflight, gh parsing and post-check tests`
+- [x] **5.5** `test(rebase): add preflight, gh parsing and post-check tests`
 
 ## Phase 6 — Installers
 
