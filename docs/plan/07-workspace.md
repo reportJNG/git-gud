@@ -123,4 +123,4 @@ Overwrite or delete an existing path · `git clean`/`reset` · shallow clone by 
 ## 8. Tests to write
 
 Pure: the URL table above (incl. branches with `/`, `%2F`, unicode, trailing slashes, query/fragment), every name rule (reserved names with extensions, trailing dot), destination generation, duplicate detection, totals with skips, `~` expansion.
-Integration: local bare repo as the "remote" with two branches → 2×2 plan with reuse and with `--no-reuse`; verify `origin` URL and upstream in local copies; pre-existing destination → skip path; failing branch → partial result exit 4.
+Integration (calls the plan-execution function directly with a hand-built `Plan`, so the URL allow-list stays strict and no test-only escape hatch ships): local bare repo as the "remote" with two branches → 2×2 plan with reuse and with `--no-reuse`; verify `origin` URL and upstream in local copies; pre-existing destination → skip path; failing branch → partial result exit 4.
