@@ -3,3 +3,4 @@
 
 pub mod agent;
 pub mod ship;
+pub mod workspace;

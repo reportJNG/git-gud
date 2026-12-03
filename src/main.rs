@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use clap::{CommandFactory, Parser};
 
 use git_gud::cli::{Cli, Command};
-use git_gud::commands::{agent, ship};
+use git_gud::commands::{agent, ship, workspace};
 use git_gud::errors::{Result, WorkError};
 use git_gud::{config, setup, ui, worker};
 
@@ -33,7 +33,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Ship(args) => ship::main(args, &config::load()?),
         Command::Agent(args) => agent::main(args, &config::load()?),
         Command::Worker(args) => worker::main(args),
-        Command::Workspace(_) | Command::Rebase(_) => {
+        Command::Workspace(args) => workspace::main(args, &config::load()?),
+        Command::Rebase(_) => {
             Err(not_available_yet())
         }
     }
