@@ -84,7 +84,7 @@ pub struct Config { version: u32, agy: AgyCfg, git: GitCfg, workspace: WsCfg, se
 - `#[serde(default)]` → missing optional keys get safe defaults.
 - `deny_unknown_fields` → typos are surfaced, not ignored. No `agent_provider` key can ever exist.
 - Validation after parse: `terminal_mode ∈ {new,current,auto}`, `retain ∈ 1..=100`, remote name passes `git check-ref-format`-style rules, executable is `agy`/empty or an absolute path.
-- `base_branch` in config is a **fallback**; the current repo's `origin/HEAD` wins when it exists (spec 5.5 "prefer configured base branch" — see open question Q6 in 12).
+- `git.base_branch` is `Option<String>` in Rust: `None` = "not configured, detect". When set, it is preferred (spec 5.5) **only if that branch exists in the current repo** (local or `<remote>/<name>`); otherwise detection runs and a one-line warning is shown. This stops one global setting from being wrong in repos that use `develop`/`master`. (See Q6 in 12.)
 
 ### Malformed config
 
