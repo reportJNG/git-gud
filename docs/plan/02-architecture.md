@@ -94,6 +94,7 @@ pub struct RunRequest {
     pub copy_output: bool,
     pub origin: Origin,          // Agent | Rebase  (metadata only)
     pub mode: TerminalMode,      // New | Current | Auto (from config, overridable by flag)
+    pub post_check: Option<RebaseCheck>, // data-only; worker calls git::rebase_report() after Agy exits (08 §5)
 }
 
 pub enum RunHandle {

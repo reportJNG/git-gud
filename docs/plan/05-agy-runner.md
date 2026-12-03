@@ -65,7 +65,7 @@ If `agy` resolves to a `.cmd`/`.bat` file, Rust's std applies batch-file argumen
 
 ```text
 <cache>/sessions/<id>/
-  request.json   { id, created_at, origin: "agent"|"rebase", cwd, title, copy_output, agy_exe, prompt }
+  request.json   { id, created_at, origin: "agent"|"rebase", cwd, title, copy_output, agy_exe, prompt, post_check? }
   status.json    { state, worker_pid, agy_pid, exit_code, signal, started_at, ended_at,
                    copied, clipboard_note, output_path }
   stdout.log  stderr.log  combined.log
