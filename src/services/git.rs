@@ -1094,3 +1094,18 @@ mod change_tests {
         assert!(!none.matches());
     }
 }
+
+// ───────────────────────────── rebase expectations ─────────────────────────────
+
+/// What `work rebase` expects the repository to look like afterwards. Stored in the session request
+/// so the worker can verify the real Git state once Agy has exited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebaseExpect {
+    pub branch: String,
+    pub push_remote: String,
+    /// Branch name on the push remote (usually the same as `branch`).
+    pub upstream_branch: String,
+    pub base_remote: String,
+    pub base_branch: String,
+    pub head_before: String,
+}
