@@ -166,6 +166,36 @@ fn cancelling_leaves_files_staged_nothing_committed_and_no_new_branch() {
 }
 
 #[test]
+fn an_ambiguous_base_branch_stops_instead_of_guessing() {
+    let fx = fixture();
+    // `main` and `master` both exist and the remote names no default branch
+    git(&fx.work, &["branch", "master"]);
+    git(&fx.work, &["switch", "-c", "feat"]);
+    change_files(&fx.work);
+    let mut p = ScriptedPrompter::new(Vec::<String>::new());
+    let err = ship::run(&args(None, Some("msg"), true), &Config::default(), &fx.work, &mut p).unwrap_err();
+    assert!(matches!(err, WorkError::Precondition(_)), "{err}");
+    assert!(err.to_string().contains("main") && err.to_string().contains("master"));
+    // nothing was committed
+    assert_eq!(git(&fx.work, &["log", "-1", "--format=%s"]), "init");
+}
+
+#[test]
+fn a_configured_base_branch_resolves_the_ambiguity() {
+    let fx = fixture();
+    git(&fx.work, &["branch", "master"]);
+    git(&fx.work, &["switch", "-c", "feat"]);
+    git(&fx.work, &["push", "-u", "origin", "feat"]);
+    change_files(&fx.work);
+    let mut cfg = Config::default();
+    cfg.git.base_branch = Some("main".to_string());
+    let mut p = ScriptedPrompter::new(Vec::<String>::new());
+    let code = ship::run(&args(None, Some("update"), true), &cfg, &fx.work, &mut p).unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(git(&fx.work, &["log", "-1", "--format=%s"]), "update");
+}
+
+#[test]
 fn a_repository_without_commits_stops_with_an_explanation() {
     let tmp = tempfile::tempdir().unwrap();
     git(tmp.path(), &["init", "-b", "main"]);

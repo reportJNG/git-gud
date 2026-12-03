@@ -89,6 +89,10 @@ pub fn run(args: &ShipArgs, cfg: &Config, cwd: &Path, prompter: &mut dyn Prompte
             cfg.git.base_branch.as_deref().unwrap_or("")
         ));
     }
+    // Never guess: with both `main` and `master` and nothing to decide between them, stop.
+    if matches!(detection, BaseDetection::Ambiguous) {
+        return Err(git::require_base(detection).expect_err("an ambiguous base is always an error"));
+    }
     let detected = match &detection {
         BaseDetection::Found { name, .. } => Some(name.as_str()),
         _ => None,
