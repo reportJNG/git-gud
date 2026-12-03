@@ -45,7 +45,7 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 - [x] **3.5** `feat(terminal): open one new terminal on Windows and Linux` — `services/terminal.rs`
 - [x] **3.6** `feat(worker): add the session worker with rendering, signals and cleanup` — `worker.rs`
 - [x] **3.7** `feat(runner): add shared run orchestration with terminal modes and handshake` — `services/agy_runner.rs` (run)
-- [ ] **3.8** `feat(agent): implement work agent and wire agent and worker dispatch` — `commands/agent.rs`
+- [x] **3.8** `feat(agent): implement work agent and wire agent and worker dispatch` — `commands/agent.rs`
 - [ ] **3.9** `test(runner): add fake agy and current-mode runner tests` — `tests/support/fake_agy.rs`, `tests/runner.rs`
 
 ## Phase 4 — `work workspace`
