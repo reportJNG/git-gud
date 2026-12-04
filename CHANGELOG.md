@@ -20,6 +20,12 @@ All notable changes to WORK CLI are recorded here. The format follows [Keep a Ch
 - Tag-triggered release workflow that builds Windows and Linux binaries and creates a **draft** GitHub Release (never published automatically).
 - Planning and design documents in `docs/plan/`; the original Python specification is kept as a historical document.
 
+### Documentation
+
+- README rewritten as a short overview and a one-page landing site added at [`docs/index.html`](docs/index.html); the full command reference, configuration keys, exit codes and troubleshooting moved to [`docs/USAGE.md`](docs/USAGE.md).
+- `AGENTS.md` (rules, code map, invariants and tripwire tests for AI agents; `CLAUDE.md` imports it), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and a [`docs/README.md`](docs/README.md) index.
+- Module headers extended and item-level `///` documentation added across `src/` and the test helpers (comments only; no behaviour change).
+
 ### Fixed in the static review (2026-12-04, not executed — see [`docs/plan/17-static-review.md`](docs/plan/17-static-review.md))
 
 - `work rebase` now refuses a branch that is behind or diverged from its remote branch, because the pinned `--force-with-lease` push would otherwise silently drop the remote's newer commits.
@@ -38,4 +44,3 @@ All notable changes to WORK CLI are recorded here. The format follows [Keep a Ch
 - Agy runs headless, so anything the user's own Agy permissions do not allow is refused. `work rebase` needs Agy to be allowed to run `git`.
 - On Windows closing the worker window relies on the console delivering the close signal to Agy; no Job Object is used. Orphan cleanup is unverified.
 - Windows and Linux on x86-64 only.
-- Release workflow actions are referenced by major version tag; pinning them to commit SHAs is an owner task.
