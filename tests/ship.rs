@@ -132,6 +132,28 @@ fn feature_branch_with_upstream_is_pushed_without_creating_another_branch() {
 }
 
 #[test]
+fn a_branch_tracking_another_remote_keeps_pushing_there() {
+    let fx = fixture();
+    let fork = fx.work.parent().unwrap().join("fork.git");
+    std::fs::create_dir_all(&fork).unwrap();
+    git(&fork, &["init", "--bare", "-b", "main"]);
+    git(&fx.work, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    git(&fx.work, &["switch", "-c", "feat"]);
+    git(&fx.work, &["push", "-u", "fork", "feat"]);
+    change_files(&fx.work);
+
+    // the configured default remote is `origin`, but the branch already tracks `fork/feat`
+    let mut p = ScriptedPrompter::new(Vec::<String>::new());
+    let code = ship::run(&args(None, Some("to the fork"), true), &Config::default(), &fx.work, &mut p).unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(
+        git(&fork, &["rev-parse", "feat"]),
+        git(&fx.work, &["rev-parse", "HEAD"])
+    );
+    assert!(git(&fx.work, &["ls-remote", "--heads", "origin", "feat"]).is_empty());
+}
+
+#[test]
 fn a_clean_tree_is_not_an_error_and_creates_nothing() {
     let fx = fixture();
     let before = git(&fx.work, &["rev-parse", "HEAD"]);

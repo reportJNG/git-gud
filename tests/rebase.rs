@@ -167,6 +167,31 @@ fn a_branch_that_already_contains_the_base_needs_no_agy_at_all() {
 }
 
 #[test]
+fn a_branch_behind_its_upstream_is_refused_so_a_collaborators_commits_survive() {
+    let repo = repo();
+    // a collaborator pushes a new commit to feature-x from another clone
+    let parent = repo.work.parent().unwrap().to_path_buf();
+    git(&parent, &["clone", repo.remote.to_str().unwrap(), "collaborator"]);
+    let other = parent.join("collaborator");
+    git(&other, &["config", "user.name", "Collaborator"]);
+    git(&other, &["config", "user.email", "collab@example.com"]);
+    git(&other, &["switch", "feature-x"]);
+    fs::write(other.join("theirs.txt"), "their work\n").unwrap();
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-m", "collaborator commit"]);
+    git(&other, &["push", "origin", "feature-x"]);
+    let their_tip = git(&other, &["rev-parse", "HEAD"]);
+    let my_head = git(&repo.work, &["rev-parse", "HEAD"]);
+
+    let err = run(&repo, &args(Some("main"), true)).unwrap_err();
+    assert!(matches!(err, WorkError::Precondition(_)), "{err}");
+    assert!(err.to_string().contains("overwrite"), "{err}");
+    // nothing was rebased or pushed: their commit is still the tip of the pull request branch
+    assert_eq!(git(&repo.remote, &["rev-parse", "feature-x"]), their_tip);
+    assert_eq!(git(&repo.work, &["rev-parse", "HEAD"]), my_head);
+}
+
+#[test]
 fn a_base_branch_is_refused() {
     let repo = repo();
     git(&repo.work, &["switch", "main"]);

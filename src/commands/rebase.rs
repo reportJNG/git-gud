@@ -326,6 +326,15 @@ pub fn run(
             pre.push_remote, pre.upstream_branch
         )));
     };
+    // The push at the end is pinned to the remote's *current* tip. If that tip has commits this
+    // branch lacks (a collaborator pushed, or local and remote diverged), the pinned push would
+    // succeed and silently drop them. So the remote tip must already be part of the local branch.
+    if !git::is_ancestor(&pre.root, &upstream_ref, "HEAD")? {
+        return Err(WorkError::Precondition(format!(
+            "{}/{} has commits that your local branch {} does not have (it is behind or has diverged). Rebasing and pushing now could overwrite them, so WORK stops. Bring them in first (for example `git pull --rebase`), then run `work rebase` again.",
+            pre.push_remote, pre.upstream_branch, pre.branch
+        )));
+    }
     if git::is_ancestor(&pre.root, &base_ref, "HEAD")? {
         ui::info(&format!(
             "{} already contains {}/{}; there is nothing to rebase.",
