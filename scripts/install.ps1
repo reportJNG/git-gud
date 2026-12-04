@@ -3,12 +3,13 @@
   Installs the WORK CLI (`work`) from a published GitHub release. User-level; no administrator rights.
 
 .DESCRIPTION
-  Downloads the Windows release zip and its SHA-256 checksum, verifies it, installs work.exe into a
-  user-owned folder, and adds that folder to the *user* PATH (once, without duplicates).
+  Downloads the Windows release zip and its SHA-256 checksum over HTTPS, verifies it, installs
+  work.exe into a user-owned folder, and adds that folder to the *user* PATH (once, without
+  duplicates, keeping every existing entry exactly as it was).
 
   It does not run `work`, does not run `work setup`, does not change the execution policy, does not
   touch the machine PATH or any profile, and does not install Agy, Git or anything else.
-  Nothing downloaded is executed.
+  Nothing downloaded is executed. Needs 64-bit Windows (x86-64) and Windows PowerShell 5.1 or newer.
 
 .PARAMETER Version
   Release tag such as v0.1.0, or 'latest' (default).
@@ -18,6 +19,9 @@
 
 .PARAMETER Uninstall
   Remove work.exe and the PATH entry added by this script. Config and cache are left in place.
+
+.PARAMETER Force
+  Replace (or remove) a work.exe that does not look like WORK CLI. Normally the script refuses.
 
 .EXAMPLE
   .\scripts\install.ps1
@@ -31,15 +35,20 @@
 param(
     [string]$Version = 'latest',
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\work'),
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Force
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# The progress bar makes Invoke-WebRequest dramatically slower in Windows PowerShell 5.1.
+$ProgressPreference = 'SilentlyContinue'
 
 $Repo = 'reportJNG/git-gud'
 $AssetName = 'work-x86_64-pc-windows-msvc.zip'
 $ExeName = 'work.exe'
+# Text that is part of every WORK CLI binary (its --help description); used to recognise our own file.
+$Marker = 'WORK CLI'
 
 function Write-Step([string]$Message) {
     Write-Host "[install] $Message"
@@ -50,7 +59,9 @@ function Stop-Install([string]$Message) {
 }
 
 function Get-NormalizedPath([string]$Path) {
-    return ([IO.Path]::GetFullPath($Path)).TrimEnd('\')
+    # Resolve relative paths against PowerShell's current location, not the process directory.
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    return $full.TrimEnd('\')
 }
 
 function Test-SupportedArchitecture {
@@ -59,7 +70,18 @@ function Test-SupportedArchitecture {
     return ($arch -eq 'AMD64') -or ($wow -eq 'AMD64')
 }
 
+function Test-IsWorkBinary([string]$Path) {
+    try {
+        $bytes = [IO.File]::ReadAllBytes($Path)
+        return [Text.Encoding]::ASCII.GetString($bytes).Contains($Marker)
+    }
+    catch {
+        return $false
+    }
+}
+
 function Get-DownloadedFile([string]$Url, [string]$Path) {
+    if (-not $Url.StartsWith('https://')) { Stop-Install "Refusing a non-HTTPS download: $Url" }
     try {
         Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing
     }
@@ -77,51 +99,97 @@ function Get-DownloadedFile([string]$Url, [string]$Path) {
     }
 }
 
-function Get-UserPathEntries {
-    $raw = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if ([string]::IsNullOrEmpty($raw)) { return @() }
-    return @($raw -split ';' | Where-Object { $_ -ne '' })
+# ── user PATH, edited in the registry so existing entries (including %VAR% ones) stay untouched ──
+
+function Get-RawUserPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+    if ($null -eq $key) { return '' }
+    try {
+        $value = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $value) { return '' }
+        return [string]$value
+    }
+    finally {
+        $key.Close()
+    }
 }
 
-function Test-OnUserPath([string]$Dir) {
-    $target = Get-NormalizedPath $Dir
-    foreach ($entry in (Get-UserPathEntries)) {
-        try {
-            if ((Get-NormalizedPath $entry) -ieq $target) { return $true }
+function Send-EnvironmentChange {
+    # Tell running programs (Explorer, new terminals) that the environment changed. Not essential:
+    # opening a new terminal after signing in again always works, so failures here are ignored.
+    try {
+        if (-not ('WorkInstaller.NativeMethods' -as [type])) {
+            Add-Type -Namespace WorkInstaller -Name NativeMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
+'@
         }
-        catch { }
+        $result = [UIntPtr]::Zero
+        [void][WorkInstaller.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
     }
-    return $false
+    catch { }
+}
+
+function Set-RawUserPath([string]$Value) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    if ($null -eq $key) { Stop-Install 'Cannot open the user environment in the registry.' }
+    try {
+        # ExpandString keeps %VAR% entries working, exactly as Windows' own settings dialog stores PATH.
+        $key.SetValue('Path', $Value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    }
+    finally {
+        $key.Close()
+    }
+    Send-EnvironmentChange
+}
+
+function Get-PathEntries([string]$Raw) {
+    return @($Raw -split ';' | Where-Object { $_ -ne '' })
+}
+
+function Test-SamePath([string]$Entry, [string]$Dir) {
+    try {
+        $expanded = [Environment]::ExpandEnvironmentVariables($Entry)
+        return ((Get-NormalizedPath $expanded) -ieq (Get-NormalizedPath $Dir))
+    }
+    catch {
+        return $false
+    }
 }
 
 function Add-ToUserPath([string]$Dir) {
-    if (Test-OnUserPath $Dir) {
-        Write-Step "$Dir is already on your user PATH."
-        return $false
+    $raw = Get-RawUserPath
+    foreach ($entry in (Get-PathEntries $raw)) {
+        if (Test-SamePath $entry $Dir) {
+            Write-Step "$Dir is already on your user PATH."
+            return $false
+        }
     }
-    $entries = @(Get-UserPathEntries) + $Dir
-    [Environment]::SetEnvironmentVariable('Path', ($entries -join ';'), 'User')
+    $trimmed = $raw.TrimEnd(';')
+    if ($trimmed -eq '') { $new = $Dir } else { $new = "$trimmed;$Dir" }
+    Set-RawUserPath $new
     Write-Step "Added $Dir to your user PATH."
     return $true
 }
 
 function Remove-FromUserPath([string]$Dir) {
-    $target = Get-NormalizedPath $Dir
+    $raw = Get-RawUserPath
     $kept = @()
     $removed = $false
-    foreach ($entry in (Get-UserPathEntries)) {
-        $same = $false
-        try { $same = ((Get-NormalizedPath $entry) -ieq $target) } catch { }
-        if ($same) { $removed = $true } else { $kept += $entry }
+    foreach ($entry in (Get-PathEntries $raw)) {
+        if (Test-SamePath $entry $Dir) { $removed = $true } else { $kept += $entry }
     }
     if ($removed) {
-        [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')
+        Set-RawUserPath ($kept -join ';')
         Write-Step "Removed $Dir from your user PATH."
     }
 }
 
 function Invoke-Uninstall([string]$Dir) {
     $exe = Join-Path $Dir $ExeName
+    if ((Test-Path -LiteralPath $exe -PathType Leaf) -and -not $Force -and -not (Test-IsWorkBinary $exe)) {
+        Stop-Install "$exe does not look like WORK CLI, so it was not removed. Use -Force to remove it anyway."
+    }
     foreach ($name in @($ExeName, "$ExeName.old", "$ExeName.new")) {
         $file = Join-Path $Dir $name
         if (Test-Path -LiteralPath $file -PathType Leaf) {
@@ -137,7 +205,6 @@ function Invoke-Uninstall([string]$Dir) {
     Write-Step 'Your WORK configuration and session history were left in place:'
     Write-Step "  $env:APPDATA\work-cli   and   $env:LOCALAPPDATA\work-cli"
     Write-Step 'Delete those folders yourself if you want them gone. Open a new terminal for PATH changes to apply.'
-    if (Test-Path -LiteralPath $exe) { Stop-Install "$exe is still there." }
 }
 
 function Invoke-Install {
@@ -153,8 +220,12 @@ function Invoke-Install {
     if (Test-Path -LiteralPath $dest -PathType Container) {
         Stop-Install "$dest is a folder; refusing to overwrite it."
     }
+    if ((Test-Path -LiteralPath $dest -PathType Leaf) -and -not $Force -and -not (Test-IsWorkBinary $dest)) {
+        Stop-Install ("$dest exists but does not look like WORK CLI, so it was not replaced. " +
+            'Choose another folder with -InstallDir, or use -Force to replace it (the old file is kept as work.exe.old).')
+    }
 
-    # PowerShell 5.1 may default to old TLS versions.
+    # Windows PowerShell 5.1 may default to old TLS versions.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     if ($Version -eq 'latest') {
@@ -196,6 +267,7 @@ function Invoke-Install {
             Write-Step "Replacing the existing $dest (the old one is kept as $ExeName.old)."
             Copy-Item -LiteralPath $dest -Destination "$dest.old" -Force
         }
+        # Copy next to the target first, then move: an interrupted install never leaves a half-written work.exe.
         $staged = "$dest.new"
         Copy-Item -LiteralPath $newExe -Destination $staged -Force
         try { Move-Item -LiteralPath $staged -Destination $dest -Force }
@@ -205,7 +277,7 @@ function Invoke-Install {
         }
         Write-Step "Installed $dest"
 
-        # Warn about another `work` command that could be shadowed or could shadow this one.
+        # Warn about another `work` command that could shadow this one.
         $other = Get-Command work -ErrorAction SilentlyContinue | Where-Object { $_.Source -and ((Get-NormalizedPath $_.Source) -ine (Get-NormalizedPath $dest)) } | Select-Object -First 1
         if ($other) {
             Write-Host "[install] WARNING: another command named 'work' exists at $($other.Source). Whichever folder comes first on PATH wins."
@@ -221,7 +293,8 @@ function Invoke-Install {
         }
         Write-Step '  work --help'
         Write-Step '  work setup'
-        Write-Step 'work agent and work rebase also need Google Antigravity CLI (agy), which is installed separately.'
+        Write-Step 'work agent and work rebase also need Google Antigravity CLI (agy), installed separately.'
+        Write-Step 'To update later, run this script again. To remove WORK, run it with -Uninstall.'
     }
     finally {
         Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue

@@ -8,6 +8,7 @@
 #   ./scripts/install.sh --version v0.1.0  install a specific release
 #   ./scripts/install.sh --dir DIR         install into DIR (it must be writable by you)
 #   ./scripts/install.sh --uninstall       remove the installed binary
+#   ./scripts/install.sh --force           replace/remove a 'work' file that does not look like WORK CLI
 #
 # It never uses sudo, never edits shell startup files, never runs `work`, never runs `work setup`,
 # and never installs Agy, Git or anything else. Nothing that is downloaded is executed.
@@ -22,13 +23,21 @@ BIN="work"
 VERSION="latest"
 DEST_DIR=""
 UNINSTALL=0
+FORCE=0
+# Text that is part of every WORK CLI binary (its --help description); used to recognise our own file.
+MARKER="WORK CLI"
 
 say() { printf '[install] %s\n' "$*"; }
 warn() { printf '[install] WARNING: %s\n' "$*" >&2; }
 die() { printf '[install] ERROR: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# True when the file at $1 looks like a WORK CLI binary.
+is_work_binary() {
+    grep -aq "$MARKER" "$1" 2>/dev/null
 }
 
 while [ $# -gt 0 ]; do
@@ -40,6 +49,7 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || die "--dir needs a directory"
             DEST_DIR="$2"; shift 2 ;;
         --uninstall) UNINSTALL=1; shift ;;
+        --force) FORCE=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (try --help)" ;;
     esac
@@ -67,6 +77,9 @@ on_path() {
 # ───────────────────────────── uninstall ─────────────────────────────
 
 if [ "$UNINSTALL" -eq 1 ]; then
+    if [ -f "$DEST" ] && [ "$FORCE" -ne 1 ] && ! is_work_binary "$DEST"; then
+        die "$DEST does not look like WORK CLI, so it was not removed. Use --force to remove it anyway."
+    fi
     removed=0
     for f in "$DEST" "$DEST.old"; do
         if [ -e "$f" ] || [ -L "$f" ]; then
@@ -116,6 +129,9 @@ fi
 if [ -d "$DEST" ]; then
     die "$DEST is a directory; refusing to overwrite it"
 fi
+if [ -f "$DEST" ] && [ "$FORCE" -ne 1 ] && ! is_work_binary "$DEST"; then
+    die "$DEST exists but does not look like WORK CLI, so it was not replaced. Choose another folder with --dir, or use --force to replace it (the old file is kept as $BIN.old)."
+fi
 
 if [ "$VERSION" = "latest" ]; then
     BASE_URL="https://github.com/$REPO/releases/latest/download"
@@ -137,7 +153,7 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/work-install.XXXXXX")" || die "cannot create a
 fetch() {
     url="$1"; out="$2"
     if [ "$DOWNLOADER" = curl ]; then
-        code="$(curl -sSL --connect-timeout 20 -o "$out" -w '%{http_code}' "$url")" \
+        code="$(curl -sSL --proto '=https' --proto-redir '=https' --connect-timeout 20 -o "$out" -w '%{http_code}' "$url")" \
             || die "download failed for $url (network error)"
         case "$code" in
             200) return 0 ;;
@@ -146,7 +162,7 @@ fetch() {
             *) die "download failed for $url (HTTP $code)" ;;
         esac
     else
-        wget -q -O "$out" "$url" \
+        wget -q --https-only -O "$out" "$url" \
             || die "download failed for $url (if it does not exist: releases are published manually by the project owner; see the README for building from source)"
     fi
 }
