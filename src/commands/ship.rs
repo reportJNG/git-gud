@@ -6,6 +6,18 @@
 //! Order of events (ADR-002 F11): preflight → preview → feature-branch name (if on the base
 //! branch) → stage → show what is staged → commit message → ONE confirmation → create branch →
 //! commit → push → verify. Never force-pushes, amends, stashes, resets or skips hooks.
+//!
+//! Safety stops (all exit code 3 unless noted): not a repository, detached HEAD, no commits yet,
+//! merge/rebase/cherry-pick in progress, unmerged paths, no Git identity, no remote, ambiguous
+//! base branch (both `main` and `master`). A cancelled run exits 130; a commit that could not be
+//! pushed exits 4 (`WorkError::Partial`) and leaves the commit local.
+//!
+//! Invariants: the base branch (`main`, `master`, the configured or detected base) is never
+//! pushed; the user's commit message is passed through verbatim; the only questions asked are the
+//! branch name, the message and the single "Continue?" (`--yes` skips just that one).
+//!
+//! All Git access goes through `services::git`. Covered by `tests/ship.rs` (temporary repositories
+//! with a local bare repository as the remote) and the unit tests below. Design: `docs/plan/04-ship.md`.
 
 use std::path::Path;
 
@@ -15,15 +27,19 @@ use crate::errors::{io_err, Result, WorkError};
 use crate::services::git::{self, BaseDetection, RemoteBranchCheck, Status};
 use crate::ui::{self, Prompter, StdinPrompter};
 
+/// How many changed paths the preview lists before collapsing the rest into "... and N more".
 const PREVIEW_LIMIT: usize = 40;
 
-/// Handler for `work ship`.
+/// Handler for `work ship`: runs [`run`] in the current directory with the stdin prompter.
 pub fn main(args: ShipArgs, cfg: &Config) -> Result<u8> {
     let cwd = std::env::current_dir().map_err(io_err("reading the current directory"))?;
     let mut prompter = StdinPrompter;
     run(&args, cfg, &cwd, &mut prompter)
 }
 
+/// The whole `ship` workflow with an injectable working directory and [`Prompter`] (tests pass a
+/// scripted one). Returns the process exit code: `0` for success or "nothing to commit"; errors
+/// carry their own code (see `errors::WorkError::exit_code`).
 pub fn run(args: &ShipArgs, cfg: &Config, cwd: &Path, prompter: &mut dyn Prompter) -> Result<u8> {
     ui::heading("ship");
 
@@ -228,6 +244,8 @@ pub fn run(args: &ShipArgs, cfg: &Config, cwd: &Path, prompter: &mut dyn Prompte
     Ok(0)
 }
 
+/// Report that the user declined (nothing committed, the paths stay staged) and return
+/// `WorkError::Cancelled` (exit code 130).
 fn cancelled(staged: usize) -> Result<u8> {
     ui::info(&format!(
         "Nothing was committed. {staged} path(s) remain staged (undo with `git restore --staged .`)."
@@ -235,6 +253,7 @@ fn cancelled(staged: usize) -> Result<u8> {
     Err(WorkError::Cancelled)
 }
 
+/// First line of the commit message, used only for the plan summary.
 fn first_line(message: &str) -> &str {
     message.lines().next().unwrap_or("")
 }
@@ -248,6 +267,8 @@ pub fn is_base_branch(branch: &str, configured: Option<&str>, detected: Option<&
         || detected == Some(branch)
 }
 
+/// Print the change preview (at most [`PREVIEW_LIMIT`] entries) and warn when something is
+/// already staged, because that will be part of the commit too.
 fn print_changes(st: &Status) {
     ui::info("Changes (first column = already staged, second = working tree):");
     for entry in st.entries.iter().take(PREVIEW_LIMIT) {
@@ -265,6 +286,9 @@ fn print_changes(st: &Status) {
     ui::blank();
 }
 
+/// Obtain a usable new feature-branch name: the `--branch` value (an unusable one is an
+/// `Invalid` error, since it cannot be re-asked) or an interactive answer that is re-asked until
+/// [`check_new_branch`] accepts it.
 fn ask_new_branch(
     args: &ShipArgs,
     root: &Path,
@@ -290,7 +314,10 @@ fn ask_new_branch(
     }
 }
 
-/// `Ok(Ok(()))` = usable; `Ok(Err(text))` = the user must pick another name.
+/// Validate a new branch name: syntax, `git check-ref-format`, no local branch, no remote-tracking
+/// ref and no branch on the remote itself (a failed `ls-remote` only warns; the push will tell).
+///
+/// `Ok(Ok(()))` = usable; `Ok(Err(text))` = the user must pick another name; `Err` = Git failed.
 fn check_new_branch(
     root: &Path,
     remote: &str,
@@ -322,6 +349,8 @@ fn check_new_branch(
     }
 }
 
+/// The commit message from `--message` or an interactive prompt. Never trimmed or rewritten (a
+/// leading `#` survives); a blank message is an error for the flag and re-asked interactively.
 fn ask_message(args: &ShipArgs, prompter: &mut dyn Prompter) -> Result<String> {
     if let Some(m) = &args.message {
         if m.trim().is_empty() {
@@ -340,7 +369,11 @@ fn ask_message(args: &ShipArgs, prompter: &mut dyn Prompter) -> Result<String> {
     }
 }
 
-/// Paths that deserve a second look before they are committed.
+/// Paths that deserve a second look before they are committed, each with a short reason:
+/// `.env*` files (except `.example`/`.sample`/`.template`), key and certificate files, private SSH
+/// keys, names containing "credential"/"secret", `.npmrc`/`.pypirc`, build output directories
+/// (`node_modules`, `target`, `dist`, ...) and logs/OS litter. Advisory only: nothing is
+/// unstaged automatically.
 pub fn suspicious_paths(paths: &[String]) -> Vec<(String, &'static str)> {
     let mut flagged = Vec::new();
     for path in paths {

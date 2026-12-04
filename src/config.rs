@@ -3,6 +3,36 @@
 //! Responsibility: a small validated JSON config (see `docs/plan/03-cli-and-config.md`). WORK never
 //! reads or writes Agy's settings and never stores secrets. Writes are atomic; a malformed file is
 //! copied aside (never deleted) before `work setup` replaces it.
+//!
+//! File location: see `paths::config_file` (`%APPDATA%\work-cli\config\config.json` on Windows,
+//! `~/.config/work-cli/config.json` on Linux, or under `WORK_HOME`). Schema, with defaults; every
+//! key is optional and unknown keys are rejected (`deny_unknown_fields`):
+//!
+//! ```text
+//! {
+//!   "version": 1,                      // number; only 1 is understood
+//!   "agy": {
+//!     "executable": null,              // string | null; absolute path to agy/agy.exe/agy.cmd/agy.bat,
+//!                                      //   null = look up `agy` on PATH
+//!     "terminal_mode": "new",          // "new" | "current" | "auto"
+//!     "terminal_executable": null,     // string | null; Linux terminal emulator override
+//!     "copy_output": true              // bool; copy Agy's response to the clipboard
+//!   },
+//!   "git": {
+//!     "default_remote": "origin",      // string; no whitespace, must not start with "-"
+//!     "base_branch": null              // string | null; same rules; used only if it exists in the repo
+//!   },
+//!   "workspace": {
+//!     "base_directory": null           // string | null; parent for `work workspace`, may start with ~
+//!   },
+//!   "sessions": {
+//!     "retain": 10                     // number 1..=100; Agy session folders kept
+//!   }
+//! }
+//! ```
+//!
+//! Callers: `main.rs` (`load` for each command), `setup.rs` (`load_for_setup`, `save`). Tests are
+//! at the bottom of this file.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,6 +43,8 @@ use serde::{Deserialize, Serialize};
 use crate::errors::{io_err, Result, WorkError};
 use crate::paths;
 
+/// Where an Agy session runs. Stored as `"new"`, `"current"` or `"auto"` in the config file and
+/// accepted by `--terminal` on `work agent` and `work rebase`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum TerminalMode {
@@ -25,14 +57,18 @@ pub enum TerminalMode {
     Auto,
 }
 
+/// The `agy` section: how WORK finds and presents Agy. It never holds Agy's own settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgyConfig {
     /// Absolute path to the Agy executable; `None` = look up `agy` on PATH.
     pub executable: Option<String>,
+    /// Default terminal mode (default `New`); `--terminal` overrides it per run.
     pub terminal_mode: TerminalMode,
     /// Linux terminal emulator override (path or name of a supported emulator).
     pub terminal_executable: Option<String>,
+    /// Copy Agy's response to the clipboard when a run completes (default `true`); `--no-copy`
+    /// disables it per run.
     pub copy_output: bool,
 }
 
@@ -47,9 +83,11 @@ impl Default for AgyConfig {
     }
 }
 
+/// The `git` section: defaults used by `ship` and `rebase`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GitConfig {
+    /// Remote to use when a branch has no upstream of its own (default `origin`).
     pub default_remote: String,
     /// Preferred base branch; only used when it exists in the current repository.
     pub base_branch: Option<String>,
@@ -64,6 +102,7 @@ impl Default for GitConfig {
     }
 }
 
+/// The `workspace` section: defaults for `work workspace`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkspaceConfig {
@@ -71,9 +110,11 @@ pub struct WorkspaceConfig {
     pub base_directory: Option<String>,
 }
 
+/// The `sessions` section: retention of Agy session folders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SessionsConfig {
+    /// How many recent session folders to keep, 1 to 100 (default 10).
     pub retain: u32,
 }
 
@@ -83,13 +124,20 @@ impl Default for SessionsConfig {
     }
 }
 
+/// The whole config file. `Config::default()` is what every command uses when no file exists, so
+/// WORK works without running `work setup`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Schema version; only `1` is accepted by [`Config::validate`].
     pub version: u32,
+    /// Agy location and presentation.
     pub agy: AgyConfig,
+    /// Git defaults.
     pub git: GitConfig,
+    /// Workspace defaults.
     pub workspace: WorkspaceConfig,
+    /// Session retention.
     pub sessions: SessionsConfig,
 }
 
@@ -113,6 +161,7 @@ pub fn is_agy_file_name(name: &str) -> bool {
     )
 }
 
+/// `agy.executable` must be an absolute path whose file name passes [`is_agy_file_name`].
 pub fn validate_agy_path(value: &str) -> Result<()> {
     let path = Path::new(value);
     if !path.is_absolute() {
@@ -132,6 +181,8 @@ pub fn validate_agy_path(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reject a remote or branch name that could be mistaken for a Git option (leading `-`) or that
+/// is empty or contains whitespace/control characters. `field` names the key in the message.
 pub fn validate_ref_like(field: &str, value: &str) -> Result<()> {
     if value.is_empty()
         || value.starts_with('-')
@@ -145,6 +196,8 @@ pub fn validate_ref_like(field: &str, value: &str) -> Result<()> {
 }
 
 impl Config {
+    /// Check every constraint listed in the module docs. Returns `Invalid` naming the offending
+    /// key; run on every load and before every save.
     pub fn validate(&self) -> Result<()> {
         if self.version != 1 {
             return Err(WorkError::Invalid(format!(
@@ -196,6 +249,7 @@ pub fn load() -> Result<Config> {
     load_from(&paths::config_file()?)
 }
 
+/// [`load`] from an explicit path (used by tests and by `work setup --show`).
 pub fn load_from(path: &Path) -> Result<Config> {
     match fs::read_to_string(path) {
         Ok(text) => parse(&text).map_err(|msg| {
@@ -216,6 +270,9 @@ pub struct SetupLoad {
     pub malformed: Option<(PathBuf, String)>,
 }
 
+/// Tolerant load for `work setup`: a malformed file is copied aside with [`backup_file`] and
+/// defaults are returned instead of an error, so setup can always start over. The original file
+/// is left in place until `save` replaces it.
 pub fn load_for_setup(path: &Path) -> Result<SetupLoad> {
     match fs::read_to_string(path) {
         Ok(text) => match parse(&text) {
@@ -254,6 +311,8 @@ pub fn backup_file(path: &Path) -> Result<PathBuf> {
     Ok(backup)
 }
 
+/// Validate and write `config` as pretty JSON with a trailing newline, atomically
+/// (`paths::atomic_write`), creating parent directories as needed.
 pub fn save(config: &Config, path: &Path) -> Result<()> {
     config.validate()?;
     let mut bytes = serde_json::to_vec_pretty(config)

@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>git-gud · work CLI</title>
+<meta name="description" content="work: ship, agent, workspace and rebase workflows in one small, fast, native command-line tool for Windows and Linux.">
+<style>
+  :root {
+    --bg: #f6f7f9; --surface: #ffffff; --text: #14171f; --muted: #5b6475;
+    --border: #e1e5ec; --accent: #4f46e5; --accent-ink: #ffffff; --accent-soft: #eef0ff;
+    --code-bg: #0f1320; --code-text: #e6e9f2; --code-dim: #8b93a7; --ok: #34d399;
+    --shadow: 0 1px 2px rgba(16,24,40,.06), 0 8px 24px rgba(16,24,40,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0b0e17; --surface: #131827; --text: #eaedf5; --muted: #98a1b6;
+      --border: #232a3d; --accent: #8b87ff; --accent-ink: #0b0e17; --accent-soft: #1b2040;
+      --code-bg: #080a12; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0b0e17; --surface: #131827; --text: #eaedf5; --muted: #98a1b6;
+    --border: #232a3d; --accent: #8b87ff; --accent-ink: #0b0e17; --accent-soft: #1b2040;
+    --code-bg: #080a12; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, pre, .mono { font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 0 16px; }
+
+  nav { display: flex; align-items: center; justify-content: space-between; padding: 20px 0; }
+  .brand { font-weight: 700; letter-spacing: -.01em; color: var(--text); }
+  .brand span { color: var(--accent); }
+  nav .links { display: flex; gap: 20px; align-items: center; font-size: 15px; }
+  .theme { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 8px;
+           padding: 4px 10px; cursor: pointer; font: inherit; font-size: 13px; }
+  .theme:hover { color: var(--text); }
+
+  .hero { padding: 48px 0 40px; text-align: center; }
+  .badge { display: inline-block; font-size: 13px; padding: 4px 12px; border-radius: 999px;
+           background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  h1 { font-size: clamp(2.2rem, 6vw, 3.6rem); line-height: 1.1; letter-spacing: -.03em; margin: 18px 0 14px; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lead { max-width: 620px; margin: 0 auto 28px; color: var(--muted); font-size: 1.15rem; }
+  .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 11px 20px; border-radius: 10px; font-weight: 600; font-size: 15px;
+         border: 1px solid var(--border); color: var(--text); background: var(--surface); }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .btn:hover { text-decoration: none; filter: brightness(1.06); }
+
+  section { padding: 40px 0; }
+  h2 { font-size: 1.6rem; letter-spacing: -.02em; margin: 0 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px; box-shadow: var(--shadow); }
+  .card h3 { margin: 0 0 6px; font-size: 1.05rem; }
+  .card h3 code { color: var(--accent); font-size: .95rem; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+
+  .terminal { background: var(--code-bg); color: var(--code-text); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); }
+  .terminal .bar { display: flex; gap: 7px; padding: 12px 14px; border-bottom: 1px solid rgba(255,255,255,.07); }
+  .terminal .bar i { width: 11px; height: 11px; border-radius: 50%; background: #3a4157; display: block; }
+  .terminal pre { margin: 0; padding: 18px 20px; overflow-x: auto; font-size: 14px; line-height: 1.65; }
+  .dim { color: var(--code-dim); } .ok { color: var(--ok); } .hl { color: #a5b4fc; }
+
+  .tabs { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+  .tabs input { position: absolute; opacity: 0; pointer-events: none; }
+  .tablist { display: flex; border-bottom: 1px solid var(--border); background: var(--bg); }
+  .tablist label { flex: 1; text-align: center; padding: 12px 8px; cursor: pointer; font-weight: 600; font-size: 15px; color: var(--muted); border-bottom: 2px solid transparent; }
+  #t-win:checked ~ .tablist label[for="t-win"],
+  #t-lin:checked ~ .tablist label[for="t-lin"],
+  #t-src:checked ~ .tablist label[for="t-src"] { color: var(--accent); border-bottom-color: var(--accent); background: var(--surface); }
+  #t-win:focus-visible ~ .tablist label[for="t-win"],
+  #t-lin:focus-visible ~ .tablist label[for="t-lin"],
+  #t-src:focus-visible ~ .tablist label[for="t-src"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .panel { display: none; padding: 20px; }
+  #t-win:checked ~ .p-win, #t-lin:checked ~ .p-lin, #t-src:checked ~ .p-src { display: block; }
+  .code { position: relative; background: var(--code-bg); color: var(--code-text); border-radius: 10px; padding: 16px 84px 16px 18px; margin: 0 0 12px; }
+  .code pre { margin: 0; overflow-x: auto; font-size: 14px; line-height: 1.7; }
+  .copy { position: absolute; top: 10px; right: 10px; background: rgba(255,255,255,.08); color: var(--code-text); border: 0;
+          border-radius: 7px; padding: 5px 11px; font: inherit; font-size: 12px; cursor: pointer; }
+  .copy:hover { background: rgba(255,255,255,.16); }
+  .note { color: var(--muted); font-size: 14px; margin: 0; }
+  .note code, .card code, li code { background: var(--accent-soft); color: var(--accent); padding: 1px 6px; border-radius: 5px; font-size: .88em; }
+
+  .steps { counter-reset: s; list-style: none; padding: 0; margin: 20px 0 0; display: grid; gap: 10px; }
+  .steps li { counter-increment: s; display: flex; gap: 12px; align-items: baseline; color: var(--muted); }
+  .steps li::before { content: counter(s); flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--accent-soft);
+                      color: var(--accent); font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+
+  .warn { border: 1px solid var(--border); border-left: 4px solid #f59e0b; background: var(--surface); border-radius: 10px;
+          padding: 14px 16px; color: var(--muted); font-size: 15px; box-shadow: var(--shadow); }
+  .warn strong { color: var(--text); }
+
+  .safe { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 24px; list-style: none; padding: 0; margin: 0; }
+  .safe li { padding-left: 26px; position: relative; color: var(--muted); }
+  .safe li::before { content: "✓"; position: absolute; left: 0; color: var(--accent); font-weight: 700; }
+
+  footer { border-top: 1px solid var(--border); margin-top: 24px; padding: 28px 0 48px; color: var(--muted); font-size: 14px;
+           display: flex; flex-wrap: wrap; gap: 8px 20px; justify-content: space-between; }
+  footer .links { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <nav>
+    <a class="brand" href="#top">git-gud <span>· work</span></a>
+    <div class="links">
+      <a href="#install">Install</a>
+      <a href="USAGE.md">Docs</a>
+      <a href="https://github.com/reportJNG/git-gud">GitHub</a>
+      <button class="theme" id="theme" type="button" aria-label="Toggle colour theme">Theme</button>
+    </div>
+  </nav>
+
+  <header class="hero" id="top">
+    <span class="badge">Windows · Linux · single executable</span>
+    <h1>Ship, delegate, clone and rebase <em>faster</em>.</h1>
+    <p class="lead"><code>work</code> is a small, fast command-line tool for four everyday developer workflows. Each one previews what it will do, asks once, and never destroys your work.</p>
+    <div class="cta">
+      <a class="btn primary" href="#install">Install</a>
+      <a class="btn" href="https://github.com/reportJNG/git-gud">View on GitHub</a>
+    </div>
+  </header>
+
+  <section aria-labelledby="what">
+    <h2 id="what">What it is for</h2>
+    <p class="sub">Four commands. Nothing else to learn.</p>
+    <div class="grid">
+      <div class="card">
+        <h3><code>work ship</code></h3>
+        <p>Branch if needed, stage, commit and push in one guided step. One confirmation, never a force-push.</p>
+      </div>
+      <div class="card">
+        <h3><code>work agent</code></h3>
+        <p>Send a task to Google Antigravity CLI (<code>agy</code>) in its own window and copy the answer to your clipboard.</p>
+      </div>
+      <div class="card">
+        <h3><code>work workspace</code></h3>
+        <p>Create named workspace folders and clone the same set of branches into each one.</p>
+      </div>
+      <div class="card">
+        <h3><code>work rebase</code></h3>
+        <p>Have Agy rebase your pull-request branch onto its base and push it, then verify the real Git state.</p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-label="Example">
+    <div class="terminal">
+      <div class="bar"><i></i><i></i><i></i></div>
+<pre><span class="dim">$</span> work ship
+<span class="hl">WORK / SHIP</span>
+You are on the base branch (main). The work will go to a new feature branch.
+? New branch name: <span class="hl">fdz-120-fix-player-data</span>
+? Commit message: <span class="hl">#120 Fix player data synchronization</span>
+
+Plan:
+  1. Create branch fdz-120-fix-player-data from main
+  2. Commit 2 staged path(s)
+  3. Push fdz-120-fix-player-data to origin
+? Continue? (y/N): y
+<span class="ok">✓</span> Pushed to origin/fdz-120-fix-player-data</pre>
+    </div>
+  </section>
+
+  <section id="install" aria-labelledby="inst">
+    <h2 id="inst">Install</h2>
+    <p class="sub">You need <strong>Git</strong>, plus <strong>Agy</strong> for <code>agent</code> and <code>rebase</code>. No Rust, Python or Node.</p>
+
+    <div class="tabs">
+      <input type="radio" name="tab" id="t-win" checked>
+      <input type="radio" name="tab" id="t-lin">
+      <input type="radio" name="tab" id="t-src">
+      <div class="tablist">
+        <label for="t-win">Windows</label>
+        <label for="t-lin">Linux</label>
+        <label for="t-src">From source</label>
+      </div>
+
+      <div class="panel p-win">
+        <div class="code"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/reportJNG/git-gud.git
+cd git-gud
+.\scripts\install.ps1</pre></div>
+        <p class="note">Open a <strong>new terminal</strong>, then run <code>work --help</code>. If PowerShell blocks the script: <code>powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1</code></p>
+      </div>
+
+      <div class="panel p-lin">
+        <div class="code"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/reportJNG/git-gud.git
+cd git-gud
+./scripts/install.sh</pre></div>
+        <p class="note">Open a <strong>new terminal</strong>, then run <code>work --help</code>. If <code>~/.local/bin</code> is not on your <code>PATH</code>, add the line the script prints to your shell startup file.</p>
+      </div>
+
+      <div class="panel p-src">
+        <div class="code"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/reportJNG/git-gud.git
+cd git-gud
+cargo generate-lockfile   # first time only
+cargo install --path . --locked</pre></div>
+        <p class="note">Needs <a href="https://rustup.rs">Rust</a> 1.80+ (on Windows, also the MSVC C++ build tools). Use this until the first release is published.</p>
+      </div>
+    </div>
+
+    <ol class="steps">
+      <li>Install with the commands above. The installers verify a SHA-256 and need no admin rights.</li>
+      <li>Open a new terminal and run <code>work setup</code> (optional, one minute).</li>
+      <li>Run <code>work ship</code>, <code>work agent</code>, <code>work workspace</code> or <code>work rebase</code>.</li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="safe">
+    <h2 id="safe">Safe by design</h2>
+    <p class="sub">Conservative defaults, honest reporting.</p>
+    <ul class="safe">
+      <li>Previews first, then asks <strong>once</strong>.</li>
+      <li>Never force-pushes in <code>ship</code>; rebase uses a pinned <code>--force-with-lease</code>.</li>
+      <li>Never overwrites or deletes your files.</li>
+      <li>Never writes to GitHub or edits Agy's settings.</li>
+      <li>Checks the real Git state after a rebase.</li>
+      <li>Reports failures as failures, never as success.</li>
+    </ul>
+  </section>
+
+  <section>
+    <div class="warn"><strong>Status:</strong> code-complete but not yet compiled, tested or run, and no release is published. See the <a href="plan/16-owner-checklist.md">owner checklist</a>.</div>
+  </section>
+
+  <footer>
+    <span>MIT licensed · © git-gud contributors</span>
+    <span class="links">
+      <a href="USAGE.md">Usage</a>
+      <a href="ARCHITECTURE.md">Architecture</a>
+      <a href="../CONTRIBUTING.md">Contributing</a>
+      <a href="../CHANGELOG.md">Changelog</a>
+      <a href="../AGENTS.md">For AI agents</a>
+    </span>
+  </footer>
+</div>
+
+<script>
+  (function () {
+    document.querySelectorAll(".copy").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var text = btn.parentElement.querySelector("pre").innerText;
+        var done = function (ok) {
+          btn.textContent = ok ? "Copied" : "Press Ctrl+C";
+          setTimeout(function () { btn.textContent = "Copy"; }, 1600);
+        };
+        try {
+          navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+        } catch (e) { done(false); }
+      });
+    });
+    var root = document.documentElement;
+    document.getElementById("theme").addEventListener("click", function () {
+      var dark = root.getAttribute("data-theme") === "dark" ||
+        (!root.getAttribute("data-theme") && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      root.setAttribute("data-theme", dark ? "light" : "dark");
+    });
+  })();
+</script>
+</body>
+</html>

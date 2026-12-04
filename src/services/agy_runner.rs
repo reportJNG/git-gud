@@ -5,6 +5,13 @@
 //! started. Agy is the only supported agent and stream-json over stdin is the only transport: the
 //! prompt is never put on a command line and there is no fallback to `--print` or anything else.
 //! The process that actually runs Agy is `worker.rs`; protocol parsing is `agy_events.rs`.
+//!
+//! Flow of `run`: locate Agy, compose and size-check the prompt, prune old sessions and create a new
+//! one, write `request.json` and a `pending` `status.json`, then either open a worker window and
+//! wait for the worker to leave `pending` (`RunHandle::Launched`) or, in `--terminal current` mode,
+//! call `worker::run_session` in this process (`RunHandle::Finished`). `LaunchFailed` is recorded when
+//! no window can be opened. The callers must never start Agy, open a terminal or touch sessions or
+//! the clipboard themselves. Design: `docs/plan/05-agy-runner.md`, Agy facts: `docs/plan/13-agy-facts.md`.
 
 use std::ffi::OsString;
 use std::io;
@@ -58,6 +65,7 @@ pub fn fresh_nonce(task: &str) -> String {
     }
 }
 
+/// The begin and end marker lines that fence the task inside the prompt.
 pub fn task_markers(nonce: &str) -> (String, String) {
     (
         format!("=====BEGIN-WORK-TASK-{nonce}====="),
@@ -80,6 +88,7 @@ pub fn compose_prompt(task: &str, nonce: &str) -> String {
     )
 }
 
+/// Reject a composed prompt larger than `MAX_PROMPT_BYTES` with an error that says what to do.
 pub fn check_prompt_size(prompt: &str) -> Result<()> {
     if prompt.len() > MAX_PROMPT_BYTES {
         return Err(WorkError::Invalid(format!(
@@ -102,6 +111,8 @@ pub fn user_event(prompt: &str) -> String {
 
 // ───────────────────────────── locating and starting Agy ─────────────────────────────
 
+/// Find the Agy executable: the validated absolute path from `work setup` if one is set (it must
+/// exist), otherwise `agy` on `PATH`. Missing Agy is a `MissingTool` error (exit code 3).
 pub fn locate(cfg: &Config) -> Result<PathBuf> {
     if let Some(configured) = &cfg.agy.executable {
         config::validate_agy_path(configured)?;
@@ -134,7 +145,8 @@ pub fn agy_args(cwd: &Path) -> Vec<OsString> {
     ]
 }
 
-/// A Windows batch shim (`agy.cmd` / `agy.bat`).
+/// A Windows batch shim (`agy.cmd` / `agy.bat`). WORK never goes through a shell, so these can
+/// refuse arguments; `describe_spawn_error` explains how to point at the real `agy.exe`.
 pub fn is_batch_shim(exe: &Path) -> bool {
     exe.extension()
         .map(|e| {
@@ -196,14 +208,20 @@ const HANDSHAKE_POLL_MS: u64 = 150;
 /// template (rebase); the runner always prepends the global pre-prompt.
 pub struct RunRequest {
     pub task: String,
+    /// Where Agy runs and which folder it may access.
     pub cwd: PathBuf,
+    /// Window / heading title, for example `WORK rebase`.
     pub title: String,
     pub origin: Origin,
+    /// Copy the response to the clipboard when the run completes.
     pub copy_output: bool,
+    /// New window, this terminal, or auto (window first, then ask).
     pub terminal_mode: TerminalMode,
+    /// For rebase: the Git state the worker must verify after Agy exits.
     pub post_check: Option<RebaseExpect>,
 }
 
+/// What `run` hands back. The caller turns it into messages and an exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunHandle {
     /// A separate window runs the session; the original terminal is free again.
@@ -213,10 +231,12 @@ pub enum RunHandle {
         session_id: String,
         dir: PathBuf,
         state: SessionState,
+        /// Process exit code for this run (completed 0, failed 1, incomplete 4, interrupted 130).
         exit_code: u8,
     },
 }
 
+/// Assemble the `request.json` contents for a session; `prompt` is the already composed prompt.
 fn build_request(session: &Session, req: &RunRequest, exe: &Path, prompt: String, wait_for_enter: bool) -> Request {
     Request {
         id: session.id.clone(),
@@ -253,6 +273,11 @@ pub fn wait_for_start(session: &Session, timeout: Duration, poll: Duration) -> R
 }
 
 /// Run one Agy task through the single shared implementation.
+///
+/// In a window mode the result is `Launched` once the worker has left `pending`; the outcome is then
+/// in the session folder and in the window. Errors: no Agy (`MissingTool`), prompt too large
+/// (`Invalid`), no window in `new` mode (`Precondition`), the user declining the `auto` fallback
+/// (`Cancelled`), or a window that did not confirm in time (`Failed`).
 pub fn run(req: RunRequest, cfg: &Config, prompter: &mut dyn Prompter) -> Result<RunHandle> {
     let exe = locate(cfg)?;
     let prompt = compose_prompt(&req.task, &fresh_nonce(&req.task));

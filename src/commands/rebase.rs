@@ -7,6 +7,27 @@
 //! This is not a second Agy integration: it builds one task and hands it to the shared runner
 //! (`services::agy_runner`), exactly like `work agent`. WORK itself never writes to GitHub; the only
 //! GitHub access is the read-only `gh pr view` in `services::github`.
+//!
+//! Flow (`run`):
+//! 1. locate Agy, then `inspect` the repository read-only: feature branch (not detached), has
+//!    commits, no merge/rebase in progress, no tracked/staged/unmerged changes, an upstream remote
+//!    branch that is not local-only;
+//! 2. `git fetch` the push remote, then resolve the base (`resolve_base`): `--base` or the open
+//!    pull request from `gh pr view` (both count as *confirmed*), otherwise the configured or
+//!    detected base, which the user must confirm;
+//! 3. refuse a base branch, a missing base/upstream ref, and a branch that is behind or diverged
+//!    from its remote branch (the pinned push would drop the remote's newer commits); stop with
+//!    exit 0 if the branch already contains the base;
+//! 4. show the facts, ask "Launch Agy?" (`--yes` skips it only when the base was confirmed);
+//! 5. fill `prompts/rebase.md` with the verified facts (`build_task`) and call
+//!    `agy_runner::run(` with a `RebaseExpect` post-check.
+//!
+//! Agy does the rebase and pushes with `--force-with-lease` pinned to the upstream commit seen in
+//! step 3. After Agy exits, the worker re-checks the real Git state (right branch, no rebase in
+//! progress, clean tree, on top of the base, pushed); if Git disagrees with Agy the run is
+//! reported as failed. WORK itself never rewrites history or pushes in this module.
+//!
+//! Covered by the unit tests below and `tests/rebase.rs`. Design: `docs/plan/08-rebase.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -19,21 +40,31 @@ use crate::services::github::{self, PrLookup, PullRequest};
 use crate::services::sessions::{Origin, SessionState};
 use crate::ui::{self, Prompter, StdinPrompter};
 
-/// The task template. The runner prepends the global pre-prompt.
+/// The task template (`src/prompts/rebase.md`) with `{{NAME}}` placeholders. The runner prepends
+/// the global pre-prompt.
 pub const REBASE_TEMPLATE: &str = include_str!("../prompts/rebase.md");
 
-/// Facts WORK verified before asking Agy to rebase.
+/// Facts WORK verified before asking Agy to rebase; each one fills a `{{PLACEHOLDER}}` of the
+/// task template in `build_task`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebaseFacts {
+    /// Repository root.
     pub repo_path: String,
+    /// Current feature branch.
     pub branch: String,
+    /// Commit `HEAD` pointed at when the preflight ran.
     pub head_sha: String,
+    /// Remote the branch pushes to.
     pub push_remote: String,
     /// Branch name on the push remote (usually the same as `branch`).
     pub upstream_branch: String,
+    /// Tip of `push_remote/upstream_branch` after the fetch; the pin for `--force-with-lease`.
     pub upstream_sha: String,
+    /// Remote that holds the base branch (differs from `push_remote` for fork pull requests).
     pub base_remote: String,
+    /// Branch to rebase onto.
     pub base_branch: String,
+    /// Pull request URL, or `None` when WORK could not identify one.
     pub pr_url: Option<String>,
 }
 
@@ -64,7 +95,8 @@ pub fn fill_template(template: &str, values: &[(&str, &str)]) -> Result<String> 
     Ok(out)
 }
 
-/// The rebase task for Agy, filled with the real repository facts.
+/// The rebase task for Agy, filled with the real repository facts. Without a pull request the
+/// task says so explicitly instead of inventing one.
 pub fn build_task(facts: &RebaseFacts) -> Result<String> {
     let pr = facts.pr_url.clone().unwrap_or_else(|| {
         "not identified by WORK (the GitHub CLI was not available or found no pull request)".to_string()
@@ -90,16 +122,24 @@ pub fn build_task(facts: &RebaseFacts) -> Result<String> {
 /// What the read-only preflight found out about the repository.
 #[derive(Debug, Clone)]
 pub struct Preflight {
+    /// Repository root; Agy runs here.
     pub root: PathBuf,
+    /// Current branch.
     pub branch: String,
+    /// Full commit id of `HEAD`.
     pub head: String,
     /// Remote and branch name the current branch pushes to (from its upstream configuration).
     pub push_remote: String,
+    /// Branch name on `push_remote` (the `branch.<name>.merge` ref without `refs/heads/`).
     pub upstream_branch: String,
+    /// Untracked paths; allowed, but shown because Agy may see them.
     pub untracked: Vec<String>,
 }
 
-/// Everything that must be true before Agy is allowed near the repository. Read-only.
+/// Everything that must be true before Agy is allowed near the repository. Read-only: a branch
+/// (not detached), at least one commit, no operation in progress, no tracked, staged or unmerged
+/// changes, and a remote upstream. Every failure is a `Precondition` error (exit code 3) that
+/// says what to do; WORK never stashes or discards anything.
 pub fn inspect(cwd: &Path) -> Result<Preflight> {
     let repo = git::repo_info(cwd)?;
     let st = git::status(&repo.root)?;
@@ -141,7 +181,8 @@ pub fn inspect(cwd: &Path) -> Result<Preflight> {
     })
 }
 
-/// Which remote holds the base branch.
+/// Which remote holds the base branch. Priority: `--base-remote` (must be a real remote); for a
+/// pull request from a fork, a remote named `upstream`; otherwise the push remote.
 pub fn choose_base_remote(
     cross_repository: bool,
     flag: Option<&str>,
@@ -188,6 +229,7 @@ pub fn validate_pr(pr: &PullRequest, upstream_branch: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuse to rebase a base branch (`main`, `master` or the resolved base) onto itself.
 pub fn check_not_base(branch: &str, base_branch: &str) -> Result<()> {
     if branch == base_branch || branch == "main" || branch == "master" {
         return Err(WorkError::Precondition(format!(
@@ -197,14 +239,18 @@ pub fn check_not_base(branch: &str, base_branch: &str) -> Result<()> {
     Ok(())
 }
 
+/// The resolved base branch and where it came from.
 struct BaseChoice {
     branch: String,
     remote: String,
+    /// The matching pull request, when `gh pr view` found one.
     pr: Option<PullRequest>,
     /// Confirmed by a pull request or by `--base` (otherwise the user must confirm).
     confirmed: bool,
 }
 
+/// Decide the base branch: `--base` wins, then the open pull request (checked with
+/// `validate_pr`), then the configured or detected base. Only the last case is unconfirmed.
 fn resolve_base(
     args: &RebaseArgs,
     cfg: &Config,
@@ -259,6 +305,7 @@ fn resolve_base(
     }
 }
 
+/// `git fetch <remote>`; a non-zero exit stops the command before anything is changed.
 fn fetch_remote(root: &Path, remote: &str) -> Result<()> {
     let code = git::fetch(root, remote)?;
     if code != 0 {
@@ -271,13 +318,18 @@ fn fetch_remote(root: &Path, remote: &str) -> Result<()> {
 
 // ───────────────────────────── the command ─────────────────────────────
 
-/// Handler for `work rebase`.
+/// Handler for `work rebase`: runs [`run`] in the current directory with the stdin prompter and
+/// the real `gh pr view` lookup.
 pub fn main(args: RebaseArgs, cfg: &Config) -> Result<u8> {
     let cwd = std::env::current_dir().map_err(io_err("reading the current directory"))?;
     let mut prompter = StdinPrompter;
     run(&args, cfg, &cwd, &mut prompter, &github::view_current_pr)
 }
 
+/// The `rebase` workflow with an injectable prompter and pull-request lookup (tests pass a fake,
+/// so no `gh` is needed). Returns `0` when launched in a window or when there is nothing to
+/// rebase; with `--terminal current` it returns the runner's exit code, where the post-check
+/// result is already folded in.
 pub fn run(
     args: &RebaseArgs,
     cfg: &Config,

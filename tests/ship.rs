@@ -1,5 +1,11 @@
 //! Integration tests for `work ship` using temporary repositories and a local bare "remote".
 //! They call the same handler as the binary (`commands::ship::run`) with scripted answers.
+//!
+//! Each test builds a throwaway `Fixture`: a bare repository standing in for `origin` and a
+//! working clone on `main` with one pushed commit. Scripted answers are consumed in the order
+//! `ship` asks: new branch name (only on the base branch), "view the full diff?", commit message,
+//! "Continue?" — questions that a flag answers (`--message`, `--yes`) are skipped.
+//! Needs `git` on `PATH`; nothing touches the real user profile or network.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,6 +16,7 @@ use git_gud::config::Config;
 use git_gud::errors::WorkError;
 use git_gud::ui::ScriptedPrompter;
 
+/// Run `git` in `dir` with a fixed author/committer identity; panic on failure, return trimmed stdout.
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
@@ -28,12 +35,16 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// A temporary "remote" plus a working clone; the temp directory is removed on drop.
 struct Fixture {
     _tmp: tempfile::TempDir,
+    /// The bare repository acting as `origin`.
     remote: PathBuf,
+    /// The working repository the tests run `ship` in.
     work: PathBuf,
 }
 
+/// Bare remote + working repository on `main` with an initial commit already pushed.
 fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let remote = tmp.path().join("remote.git");
@@ -56,11 +67,13 @@ fn fixture() -> Fixture {
     }
 }
 
+/// One modified tracked file and one new untracked file.
 fn change_files(work: &Path) {
     std::fs::write(work.join("README.md"), "changed\n").unwrap();
     std::fs::write(work.join("new.txt"), "new\n").unwrap();
 }
 
+/// Build `ShipArgs` as if `--branch`, `--message` and `--yes` were given.
 fn args(branch: Option<&str>, message: Option<&str>, yes: bool) -> ShipArgs {
     ShipArgs {
         branch: branch.map(str::to_string),
@@ -69,6 +82,7 @@ fn args(branch: Option<&str>, message: Option<&str>, yes: bool) -> ShipArgs {
     }
 }
 
+/// Name of the currently checked-out branch.
 fn branch_of(work: &Path) -> String {
     git(work, &["rev-parse", "--abbrev-ref", "HEAD"])
 }

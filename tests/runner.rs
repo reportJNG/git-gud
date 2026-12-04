@@ -3,6 +3,11 @@
 //!
 //! Needs the example built: run plain `cargo test` (builds examples) or
 //! `cargo build --example fake_agy` first.
+//!
+//! Each test sends a task whose first line names a `fake_agy` scenario (`success`, `echo`,
+//! `denial`, `error`, `noresult`, `early`, `flood`) and checks the resulting session state, exit
+//! code and the files in the session folder (`status.json`, logs, `response.txt`). This is where
+//! the contract "outcome comes from structured facts, never from friendly wording" is tested.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,12 +19,16 @@ use git_gud::services::agy_runner::{self, RunHandle, RunRequest};
 use git_gud::services::sessions::{self, Origin, SessionState};
 use git_gud::ui::ScriptedPrompter;
 
+/// Process-wide test environment: temporary `WORK_HOME`, the fake Agy and a working directory.
 struct Env {
     _home: tempfile::TempDir,
+    /// Copy of the `fake_agy` example named `agy`.
     agy: PathBuf,
+    /// Directory the runner is asked to run Agy in (not a Git repository).
     work_dir: PathBuf,
 }
 
+/// Create the shared [`Env`] once; fails with a hint if the `fake_agy` example is not built.
 fn env() -> &'static Env {
     static ENV: OnceLock<Env> = OnceLock::new();
     ENV.get_or_init(|| {
@@ -53,6 +62,7 @@ fn env() -> &'static Env {
     })
 }
 
+/// A config that uses the fake Agy, never touches the clipboard and keeps every session folder.
 fn config() -> Config {
     let mut cfg = Config::default();
     cfg.agy.executable = Some(env().agy.to_string_lossy().to_string());
@@ -62,12 +72,17 @@ fn config() -> Config {
     cfg
 }
 
+/// What a finished in-process run reports.
 struct Outcome {
+    /// Final session state decided by the worker.
     state: SessionState,
+    /// Exit code the command would return.
     exit_code: u8,
+    /// Session folder with the logs and `status.json`.
     dir: PathBuf,
 }
 
+/// Run `task` through the shared runner in `--terminal current` mode and wait for it to finish.
 fn run_task(task: &str) -> Outcome {
     let mut prompter = ScriptedPrompter::new(Vec::<String>::new());
     let handle = agy_runner::run(
@@ -96,10 +111,12 @@ fn run_task(task: &str) -> Outcome {
     }
 }
 
+/// Contents of a file in the session folder; empty if it does not exist.
 fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
 }
 
+/// The session's `status.json` parsed as JSON.
 fn status_json(dir: &Path) -> serde_json::Value {
     serde_json::from_str(&read(dir, "status.json")).expect("status.json is valid JSON")
 }

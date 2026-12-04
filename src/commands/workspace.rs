@@ -8,6 +8,16 @@
 //! overwritten or deleted. By default each branch is downloaded once and the other workspaces get a
 //! local copy (`--no-reuse` clones every destination from the network). Pure planning lives in
 //! `services::workspace_plan`; Git calls live in `services::git`.
+//!
+//! Entry points: [`main`] (called by `main.rs`, builds the stdin prompter) and [`run`] (same flow
+//! with an injectable prompter, working directory and home directory, for tests).
+//! [`execute`] does the actual directory creation and cloning and is called directly by
+//! `tests/workspace.rs` with hand-built plans.
+//!
+//! Exit codes: `0` everything cloned (or nothing left to clone); `130` the user declined a question
+//! (nothing was created); `2` the plan is invalid (duplicates, a file in the way); `4` some clones
+//! failed and some succeeded (nothing is rolled back); `1` every clone failed.
+//! Design: `docs/plan/07-workspace.md`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -24,13 +34,21 @@ use crate::services::workspace_plan::{
 };
 use crate::ui::{self, Prompter, StdinPrompter};
 
-/// Handler for `work workspace`.
+/// Handler for `work workspace`: reads the current directory and runs [`run`] with the stdin
+/// prompter and the real home directory.
 pub fn main(args: WorkspaceArgs, cfg: &Config) -> Result<u8> {
     let cwd = std::env::current_dir().map_err(io_err("reading the current directory"))?;
     let mut prompter = StdinPrompter;
     run(&args, cfg, &cwd, &mut prompter, paths::home_dir().as_deref())
 }
 
+/// The whole `work workspace` flow, testable with a scripted prompter.
+///
+/// `cwd` resolves a relative parent directory and is where Git validates branch names; `home`
+/// expands a leading `~`. Order: ask → duplicate check → conflict questions → preview → one
+/// confirmation (`--yes` skips only that one; conflict questions are always asked) → [`execute`].
+/// Returns `Ok(0)` on full success or when every destination already exists; see the module docs
+/// for the error-to-exit-code mapping.
 pub fn run(
     args: &WorkspaceArgs,
     cfg: &Config,
@@ -156,6 +174,7 @@ pub fn run(
     }
 }
 
+/// Ask for a number from 1 to `MAX_COUNT` (default 1) until the answer is valid.
 fn ask_count(prompter: &mut dyn Prompter, label: &str) -> Result<usize> {
     loop {
         let raw = prompter.input(label, Some("1"))?;
@@ -166,6 +185,7 @@ fn ask_count(prompter: &mut dyn Prompter, label: &str) -> Result<usize> {
     }
 }
 
+/// Ask for the branch of a URL that did not name one, until Git accepts it as a branch name.
 fn ask_branch(prompter: &mut dyn Prompter, cwd: &Path, url: &str) -> Result<String> {
     loop {
         let branch = prompter.input(&format!("Branch name for {url}"), None)?;
@@ -180,6 +200,10 @@ fn ask_branch(prompter: &mut dyn Prompter, cwd: &Path, url: &str) -> Result<Stri
 }
 
 /// Ask for one repository/branch until it is usable and not a duplicate.
+///
+/// The URL goes through `parse_source`; a branch taken from the URL (or asked for afterwards) must
+/// pass Git's branch-name check. A duplicate is the same clone URL (ignoring case) and the same
+/// branch as an entry of `existing`. The default destination folder is `destination_name`.
 fn ask_clone(prompter: &mut dyn Prompter, cwd: &Path, number: usize, existing: &[CloneSpec]) -> Result<CloneSpec> {
     loop {
         let raw = prompter.input(&format!("Branch URL {number}"), None)?;
@@ -216,6 +240,10 @@ fn ask_clone(prompter: &mut dyn Prompter, cwd: &Path, number: usize, existing: &
 }
 
 /// Let the user rename destinations; duplicates and invalid names must be fixed.
+///
+/// With `edit_all` every clone is asked about (the current name is the default, so an empty answer
+/// keeps it). Without it only a clone whose name is invalid or equals (ignoring case) an earlier
+/// clone's name is asked, and the question repeats until the answer is acceptable.
 pub fn finalize_destinations(prompter: &mut dyn Prompter, clones: &mut [CloneSpec], edit_all: bool) -> Result<()> {
     for i in 0..clones.len() {
         let mut ask = edit_all;
@@ -241,6 +269,8 @@ pub fn finalize_destinations(prompter: &mut dyn Prompter, clones: &mut [CloneSpe
     Ok(())
 }
 
+/// Print the preview shown before the one confirmation: directories to create, the clone list,
+/// how many existing destinations are skipped, and the network/local-copy split. Output only.
 fn print_plan(plan: &Plan, exec: &ExecPlan, reuse: bool) {
     ui::blank();
     ui::info("Plan:");
@@ -275,23 +305,33 @@ fn print_plan(plan: &Plan, exec: &ExecPlan, reuse: bool) {
 
 // ───────────────────────────── execution ─────────────────────────────
 
+/// How one destination was (or was meant to be) produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
+    /// A normal `git clone` from the clone URL.
     Network,
+    /// A fast, fully independent local copy of the first successful clone of the same branch.
     LocalCopy,
     /// The local copy failed, so this destination was cloned from the network instead.
     LocalCopyFailedThenNetwork,
 }
 
+/// Outcome of one [`Job`](crate::services::workspace_plan::Job); `error` is `None` on success.
 #[derive(Debug, Clone)]
 pub struct JobResult {
+    /// Workspace folder name.
     pub workspace: String,
+    /// Full destination folder.
     pub path: PathBuf,
     pub branch: String,
+    /// `None` when the job failed before any clone was attempted (a directory could not be
+    /// created); otherwise the method used, including for a clone that then failed.
     pub how: Option<Method>,
+    /// User-readable reason for a failed clone, including a failed post-clone check.
     pub error: Option<String>,
 }
 
+/// Print one result line (`✓` with the method used, or `✗` with the reason).
 fn report(r: &JobResult) {
     let place = format!("{}/{}", r.workspace, r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
     match (&r.error, r.how) {
@@ -307,6 +347,7 @@ fn report(r: &JobResult) {
     }
 }
 
+/// Report a result through the callback right away, then keep it for the final summary.
 fn emit(on_result: &mut dyn FnMut(&JobResult), results: &mut Vec<JobResult>, result: JobResult) {
     on_result(&result);
     results.push(result);
@@ -320,6 +361,8 @@ fn remove_if_empty_dir(path: &Path) {
     }
 }
 
+/// `git clone` of one branch into `dest`. On failure an empty leftover `dest` is removed and the
+/// reason is returned as text.
 fn network_clone(url: &str, branch: &str, dest: &Path) -> std::result::Result<(), String> {
     match git::clone_branch(url, branch, dest) {
         Ok(0) => Ok(()),
@@ -358,6 +401,14 @@ fn verify(dest: &Path, spec: &CloneSpec) -> std::result::Result<(), String> {
 
 /// Create the directories and make every clone. Nothing is rolled back on failure; only empty
 /// directories created by this call are removed at the end. Results are reported as they happen.
+///
+/// Strategy: jobs are grouped by `clone_index` (one repository + branch). With `reuse`, the first
+/// destination of a group that clones and verifies successfully becomes the source of local copies
+/// for the rest of the group. A failed local copy is retried from the network unless its
+/// destination is left non-empty (then it is reported and left untouched). If no destination of a
+/// group succeeded yet, the next one is cloned from the network again. A workspace directory that
+/// cannot be created fails only its own jobs; if the parent cannot be created every job fails.
+/// Returns one [`JobResult`] per job, in the order they were reported.
 pub fn execute(
     exec: &ExecPlan,
     clones: &[CloneSpec],
@@ -452,6 +503,8 @@ pub fn execute(
     results
 }
 
+/// Prompt-driven tests (counts, destination renaming) using `ScriptedPrompter`. Cloning itself is
+/// covered by `tests/workspace.rs`.
 #[cfg(test)]
 mod tests {
     use super::*;

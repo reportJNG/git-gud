@@ -5,7 +5,13 @@
 //! people already have — `wl-copy` on Wayland, `xclip` / `xsel` on X11 — because on Linux the
 //! clipboard belongs to a running process, and those helpers keep serving it after WORK exits.
 //! Nothing is ever pasted anywhere, and a missing helper is reported, never hidden.
+//!
+//! Called only by `worker.rs`, after a run ends `completed` or `incomplete`; failed and interrupted
+//! runs are never copied. A copy problem is reported but never turns a finished task into a failure,
+//! and "Copied" is only ever claimed for a copy that actually succeeded. `strip_ansi` is also used by
+//! the worker to sanitise everything it shows or logs. Design: `docs/plan/05-agy-runner.md`.
 
+/// Outcome of a copy attempt. The caller reports it verbatim, so the text must be truthful.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyResult {
     /// Copied; carries the mechanism that was used.
@@ -58,7 +64,8 @@ pub fn clean_text(raw: &str) -> String {
     strip_ansi(raw).trim_end().to_string()
 }
 
-/// Helper programs to try, in order (Wayland first when a Wayland session is running).
+/// Helper programs and their arguments to try, in order (Wayland first when a Wayland session is
+/// running). Each helper reads the text from stdin.
 pub fn helper_candidates(wayland: bool) -> Vec<(&'static str, &'static [&'static str])> {
     let wl: (&str, &[&str]) = ("wl-copy", &[]);
     let xclip: (&str, &[&str]) = ("xclip", &["-selection", "clipboard", "-in"]);
@@ -70,6 +77,7 @@ pub fn helper_candidates(wayland: bool) -> Vec<(&'static str, &'static [&'static
     }
 }
 
+/// Copy `text` to the Windows clipboard through `arboard`. Never panics; failure is `Unavailable`.
 #[cfg(windows)]
 pub fn copy(text: &str) -> CopyResult {
     match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text.to_string())) {
@@ -80,6 +88,9 @@ pub fn copy(text: &str) -> CopyResult {
     }
 }
 
+/// Copy `text` with the first working helper from `helper_candidates`. Helpers that are not
+/// installed are skipped silently; if none exists, or every installed one fails, the result is
+/// `Unavailable` with an actionable reason.
 #[cfg(unix)]
 pub fn copy(text: &str) -> CopyResult {
     let wayland = std::env::var_os("WAYLAND_DISPLAY")
@@ -108,6 +119,7 @@ pub fn copy(text: &str) -> CopyResult {
     }
 }
 
+/// Pipe `text` into one helper's stdin and wait for it; `Err` carries a short reason.
 #[cfg(unix)]
 fn run_helper(
     path: &std::path::Path,

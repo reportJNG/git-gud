@@ -2,6 +2,12 @@
 //!
 //! They call `commands::workspace::execute` with hand-built plans, so the URL parser keeps its
 //! strict allow-list (no local paths) and no test-only escape hatch exists in the product.
+//!
+//! Covered: reuse (each branch downloaded once, independent local copies), `--no-reuse`, existing
+//! destinations skipped and never touched, a failing clone not affecting the others, cleanup of
+//! empty directories created by the run, and the network retry after a failed first clone.
+//! Prompt-driven behaviour is tested next to the code in `src/commands/workspace.rs`; URL parsing
+//! and planning in `src/services/workspace_plan.rs`. Needs `git` on `PATH`.
 
 use std::fs;
 use std::path::Path;
@@ -10,6 +16,7 @@ use std::process::Command;
 use git_gud::commands::workspace::{execute, JobResult, Method};
 use git_gud::services::workspace_plan::{build_exec_plan, detect_conflicts, CloneSpec, Conflict, Plan};
 
+/// Run `git` in `dir` with a fixed author/committer, assert success, return trimmed stdout.
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
@@ -28,8 +35,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// A temporary directory holding the bare "remote" and the plans' parent directory.
 struct Fixture {
+    /// Deleted when the fixture is dropped; also the parent of `workspaces/` used by [`plan`].
     tmp: tempfile::TempDir,
+    /// Filesystem path of the bare repository, used as the clone URL.
     url: String,
 }
 
@@ -59,6 +69,7 @@ fn fixture() -> Fixture {
     Fixture { tmp, url }
 }
 
+/// Build a `CloneSpec` by hand (the URL parser would reject a local path).
 fn spec(url: &str, branch: &str, dest: &str) -> CloneSpec {
     CloneSpec {
         clone_url: url.to_string(),
@@ -67,6 +78,7 @@ fn spec(url: &str, branch: &str, dest: &str) -> CloneSpec {
     }
 }
 
+/// A plan whose parent is `<fixture>/workspaces` (not created until `execute` runs).
 fn plan(fx: &Fixture, workspaces: &[&str], clones: Vec<CloneSpec>) -> Plan {
     Plan {
         parent: fx.tmp.path().join("workspaces"),
@@ -75,15 +87,18 @@ fn plan(fx: &Fixture, workspaces: &[&str], clones: Vec<CloneSpec>) -> Plan {
     }
 }
 
+/// Build the execution plan and run it, discarding the live progress callback.
 fn run(plan: &Plan, reuse: bool) -> Vec<JobResult> {
     let exec = build_exec_plan(plan).unwrap();
     execute(&exec, &plan.clones, reuse, &mut |_r: &JobResult| {})
 }
 
+/// Normalise path separators and a trailing slash so Windows and Linux spellings compare equal.
 fn norm(s: &str) -> String {
     s.replace('\\', "/").trim_end_matches('/').to_string()
 }
 
+/// Clones of the fixture's `feature/a` and `feature/b` branches (destinations `r--feature-a/b`).
 fn two_branches(fx: &Fixture) -> Vec<CloneSpec> {
     vec![
         spec(&fx.url, "feature/a", "r--feature-a"),

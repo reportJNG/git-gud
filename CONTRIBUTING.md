@@ -28,7 +28,8 @@ WORK CLI is deliberately small. Please keep it that way: fast, predictable, safe
 * Decision logic (parsers, validators, plan builders, outcome evaluation) is pure and unit-tested next to the code. Process and file code stays thin.
 * Errors are typed (`WorkError`) and say *what* failed, *where*, and *what to do next*. Avoid panics for expected user or environment problems.
 * Match the surrounding code: comment density, naming, idiom. Output is plain text (no colour, no cursor control).
-* Update `docs/plan/` and the README when behaviour changes; keep `CHANGELOG.md` accurate.
+* Update `docs/plan/`, [`docs/USAGE.md`](docs/USAGE.md) and the README when behaviour changes; keep `CHANGELOG.md` accurate.
+* Document every module (`//!` header) and public item (`///`). `cargo test` compiles doc examples, so use ```` ```text ```` fences, never an untagged fence. `tests/consistency.rs` scans source text including comments; the forbidden strings are listed in [AGENTS.md](AGENTS.md#tripwire-tests-that-scan-source-text).
 
 ## Commits
 
@@ -47,6 +48,8 @@ cargo test            # plain `cargo test` also builds the fake_agy example the 
 ```
 
 ### For automated coding agents working on this repository
+
+Start with [AGENTS.md](AGENTS.md) (code map, invariants, tripwire tests, where to change what) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 The implementation rules for agents are absolute: **do not run** tests, builds, `cargo` commands of any kind (including `cargo fmt`, `clippy`, `check`, `generate-lockfile`), installers, release scripts, the `work` binary, Agy, `gh`, or any validation command. Read and write files, review by reading, use Git only to inspect, commit and push to a non-`main` branch, and never claim that something builds, passes, or was verified when it was not run. The owner runs the checks.
 

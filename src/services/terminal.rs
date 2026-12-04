@@ -8,6 +8,11 @@
 //!   the default terminal application).
 //! * Linux: needs a graphical session (`WAYLAND_DISPLAY` or `DISPLAY`); the first installed
 //!   emulator from a fixed list is used, or the one chosen in `work setup`.
+//!
+//! Called only by `agy_runner::run`; the window then runs `worker.rs`. The parent does not wait for
+//! the window to exit (it polls `status.json` instead), and every failure is returned as an
+//! `Unavailable` with a user-readable `message()` so the runner can fall back or stop honestly.
+//! Design: `docs/plan/05-agy-runner.md`.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -26,6 +31,7 @@ pub enum Unavailable {
 }
 
 impl Unavailable {
+    /// One-line, user-readable explanation, suitable for embedding in a longer error message.
     pub fn message(&self) -> String {
         match self {
             Unavailable::NoDisplay => {
@@ -83,6 +89,8 @@ pub fn emulator_args(flags: &[&str], work_exe: &Path, session_id: &str) -> Vec<S
 }
 
 /// Open the worker window. `terminal_override` is the emulator from `work setup` (Linux only).
+/// Returns as soon as the window process has been spawned; it does not wait for it. All three
+/// standard streams of the spawned process are null, so nothing leaks into the original terminal.
 pub fn open_worker(
     work_exe: &Path,
     session_id: &str,
@@ -91,6 +99,7 @@ pub fn open_worker(
     open_platform(work_exe, session_id, terminal_override)
 }
 
+/// Windows: run `work __worker <id>` directly in its own console (`CREATE_NEW_CONSOLE`).
 #[cfg(windows)]
 fn open_platform(
     work_exe: &Path,
@@ -112,6 +121,8 @@ fn open_platform(
         .map_err(|e| Unavailable::Spawn(e.to_string()))
 }
 
+/// Unix: require a graphical session, pick the configured or first installed known emulator, and
+/// start it in its own process group.
 #[cfg(unix)]
 fn open_platform(
     work_exe: &Path,

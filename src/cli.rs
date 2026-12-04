@@ -2,6 +2,15 @@
 //!
 //! Responsibility: describe the command tree, flags and help text — nothing else. Dispatch lives
 //! in `main.rs`; behaviour lives in `commands/*`, `setup.rs` and `worker.rs`.
+//!
+//! Command tree: `work [ship | agent | workspace | rebase | setup]` plus the hidden `__worker`
+//! (started by the runner in the Agy window, never typed by users). `work` alone prints help.
+//!
+//! Note for editors: in clap's derive API the `///` comment on a field or variant IS its `--help`
+//! text, and a `///` comment on the `Args`/`Subcommand` types themselves would also feed the help
+//! output. That is why the type-level comments in this file are plain `//` comments, and why a
+//! help string must be reworded only deliberately. `tests/consistency.rs` also reads this file
+//! (the "WORK CLI" text in the `about` string is the marker the installers look for).
 
 use std::path::PathBuf;
 
@@ -9,6 +18,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::config::TerminalMode;
 
+// Root of the command line. `command` is optional so that a bare `work` shows help.
 #[derive(Debug, Parser)]
 #[command(
     name = "work",
@@ -22,6 +32,7 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+// The subcommands: four features, `setup`, and the hidden internal worker.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Ship Git Changes: stage, commit and push the current work on a feature branch.
@@ -39,6 +50,7 @@ pub enum Command {
     Worker(WorkerArgs),
 }
 
+// Flags of `work ship` (handler: `commands::ship`).
 #[derive(Debug, Args)]
 pub struct ShipArgs {
     /// Name for the new feature branch (used only when you are on the base branch).
@@ -52,6 +64,7 @@ pub struct ShipArgs {
     pub yes: bool,
 }
 
+// Flags of `work agent` (handler: `commands::agent`). `--prompt` and `--prompt-file` conflict.
 #[derive(Debug, Args)]
 pub struct AgentArgs {
     /// The task for Agy (otherwise you are asked for it, or it is read from a pipe).
@@ -71,6 +84,7 @@ pub struct AgentArgs {
     pub cwd: Option<PathBuf>,
 }
 
+// Flags of `work workspace` (handler: `commands::workspace`).
 #[derive(Debug, Args)]
 pub struct WorkspaceArgs {
     /// Parent directory for the new workspaces (default: from `work setup`, else ~/workspaces).
@@ -84,6 +98,7 @@ pub struct WorkspaceArgs {
     pub yes: bool,
 }
 
+// Flags of `work rebase` (handler: `commands::rebase`).
 #[derive(Debug, Args)]
 pub struct RebaseArgs {
     /// Base branch to rebase onto (skips pull-request detection).
@@ -103,6 +118,7 @@ pub struct RebaseArgs {
     pub yes: bool,
 }
 
+// Flags of `work setup` (handler: `setup::main`). `--show` and `--reset` conflict.
 #[derive(Debug, Args)]
 pub struct SetupArgs {
     /// Print the config file location and current values, then exit.
@@ -113,6 +129,7 @@ pub struct SetupArgs {
     pub reset: bool,
 }
 
+// Argument of the hidden `work __worker <session_id>` (handler: `worker::main`).
 #[derive(Debug, Args)]
 pub struct WorkerArgs {
     /// Session id created by the runner.

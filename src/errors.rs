@@ -3,48 +3,81 @@
 //! Responsibility: give every module one typed, user-readable error and one mapping from errors to
 //! process exit codes (documented in `docs/plan/02-architecture.md`). Messages say what failed,
 //! where, and what the user can do next.
+//!
+//! Exit codes (`WorkError::exit_code`):
+//!
+//! | Code | Meaning | Variants |
+//! |---|---|---|
+//! | 0 | Success | (no error) |
+//! | 1 | Operation failed | `Git`, `Io`, `Failed` |
+//! | 2 | Invalid input or usage | `Invalid` |
+//! | 3 | Precondition not met (not a repo, dirty tree, missing tool, bad config) | `NotARepo`, `DetachedHead`, `NoRemote`, `MissingTool`, `Precondition` |
+//! | 4 | Partial result (commit not pushed, some clones failed, run incomplete) | `Partial` |
+//! | 130 | Cancelled or interrupted | `Cancelled` |
+//!
+//! `main.rs` prints the error once and exits with this code. Commands that finish normally return
+//! their own `Ok(code)` (for example the runner's exit code for an incomplete Agy run).
 
 use std::io;
 
 use thiserror::Error;
 
+/// `Result` alias used across the crate; the error is always a [`WorkError`].
 pub type Result<T> = std::result::Result<T, WorkError>;
 
+/// Every expected failure in WORK. The `Display` text is what the user sees, so each message says
+/// what failed and what to do next. The variant decides the exit code.
 #[derive(Debug, Error)]
 pub enum WorkError {
+    /// The current directory is not inside a Git repository (exit 3).
     #[error("not inside a Git repository (run this from a repository you want to work on)")]
     NotARepo,
+    /// `HEAD` is not on a branch (exit 3).
     #[error("HEAD is detached; check out or create a branch first")]
     DetachedHead,
+    /// The repository has no remote to push to or fetch from (exit 3).
     #[error("no Git remote is configured; add one with `git remote add origin <url>`")]
     NoRemote,
     /// A required external program (git, agy, a terminal, ...) is missing.
     #[error("{0}")]
     MissingTool(String),
+    /// The user declined a prompt, closed standard input at a prompt, or interrupted (exit 130).
     #[error("cancelled")]
     Cancelled,
-    /// The user supplied something unusable.
+    /// The user supplied something unusable (exit 2).
     #[error("{0}")]
     Invalid(String),
-    /// The environment is not in a state in which the command may safely run.
+    /// The environment is not in a state in which the command may safely run (exit 3).
     #[error("{0}")]
     Precondition(String),
+    /// A Git command that was expected to succeed did not (exit 1).
     #[error("git {cmd} failed (exit {code}): {stderr}")]
     Git {
+        /// The Git command (subcommand and arguments), for the message.
         cmd: String,
+        /// Git's exit status.
         code: i32,
+        /// Git's standard error (for `commit`, the useful part of it).
         stderr: String,
     },
-    /// Some of the work was done, some was not.
+    /// Some of the work was done, some was not (exit 4).
     #[error("{0}")]
     Partial(String),
+    /// A filesystem or process I/O error with a description of what was being attempted (exit 1).
     #[error("{context}: {source}")]
-    Io { context: String, source: io::Error },
+    Io {
+        /// What WORK was doing, for example "reading config".
+        context: String,
+        /// The underlying error.
+        source: io::Error,
+    },
+    /// Any other failure (exit 1).
     #[error("{0}")]
     Failed(String),
 }
 
 impl WorkError {
+    /// The process exit code for this error; see the table in the module docs.
     pub fn exit_code(&self) -> u8 {
         match self {
             WorkError::Cancelled => 130,

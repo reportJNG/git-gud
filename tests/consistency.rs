@@ -6,10 +6,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// `Cargo.toml`, embedded at compile time.
 const CARGO: &str = include_str!("../Cargo.toml");
+/// The tag-triggered release workflow.
 const WORKFLOW: &str = include_str!("../.github/workflows/release.yml");
+/// The Windows installer.
 const INSTALL_PS1: &str = include_str!("../scripts/install.ps1");
+/// The Linux installer.
 const INSTALL_SH: &str = include_str!("../scripts/install.sh");
+/// The clap definitions (holds the "WORK CLI" text the installers use to recognise the binary).
 const CLI_RS: &str = include_str!("../src/cli.rs");
 
 /// Line endings differ between checkouts; compare on LF only.
@@ -17,10 +22,12 @@ fn lf(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
+/// The repository's `src` directory.
 fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
+/// Collect every `.rs` file below `dir`, recursively.
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -32,6 +39,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Every file under `src` with its text. Comments are included, so doc comments must obey the
+/// same rules as code (for example no mention of Agy's settings file or of starting `gh`).
 fn all_source() -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
     rust_files(&src_dir(), &mut files);
