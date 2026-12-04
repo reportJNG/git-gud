@@ -67,6 +67,8 @@ fn config() -> Config {
     let mut cfg = Config::default();
     cfg.agy.executable = Some(env().agy.to_string_lossy().to_string());
     cfg.agy.copy_output = false;
+    // many tests share one sessions folder; never let retention prune a session another test still reads
+    cfg.sessions.retain = 100;
     cfg
 }
 
