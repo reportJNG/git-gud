@@ -16,17 +16,21 @@ use directories::{BaseDirs, ProjectDirs};
 
 use crate::errors::{io_err, Result, WorkError};
 
+/// The `WORK_HOME` directory, if set and non-empty.
 fn work_home_override() -> Option<PathBuf> {
     std::env::var_os("WORK_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
 }
 
+/// Platform config/cache directories for the application name `work-cli`.
 fn project_dirs() -> Result<ProjectDirs> {
     ProjectDirs::from("", "", "work-cli")
         .ok_or_else(|| WorkError::Failed("cannot determine your home directory".to_string()))
 }
 
+/// Path of WORK's config file: `$WORK_HOME/config/config.json`, else `config.json` in the
+/// platform config directory (`%APPDATA%\work-cli\config` / `~/.config/work-cli`).
 pub fn config_file() -> Result<PathBuf> {
     if let Some(home) = work_home_override() {
         return Ok(home.join("config").join("config.json"));
@@ -34,6 +38,8 @@ pub fn config_file() -> Result<PathBuf> {
     Ok(project_dirs()?.config_dir().join("config.json"))
 }
 
+/// Directory holding one folder per Agy session: `$WORK_HOME/cache/sessions`, else `sessions` in
+/// the platform cache directory (`%LOCALAPPDATA%\work-cli\cache` / `~/.cache/work-cli`).
 pub fn sessions_dir() -> Result<PathBuf> {
     if let Some(home) = work_home_override() {
         return Ok(home.join("cache").join("sessions"));
@@ -41,6 +47,7 @@ pub fn sessions_dir() -> Result<PathBuf> {
     Ok(project_dirs()?.cache_dir().join("sessions"))
 }
 
+/// The user's home directory, if the platform can tell.
 pub fn home_dir() -> Option<PathBuf> {
     BaseDirs::new().map(|b| b.home_dir().to_path_buf())
 }
@@ -61,6 +68,7 @@ pub fn expand_tilde_with(input: &str, home: Option<&Path>) -> PathBuf {
     PathBuf::from(input)
 }
 
+/// [`expand_tilde_with`] using the real home directory.
 pub fn expand_tilde(input: &str) -> PathBuf {
     let home = home_dir();
     expand_tilde_with(input, home.as_deref())

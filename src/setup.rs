@@ -3,6 +3,17 @@
 //! Responsibility: ask a handful of questions and write WORK's own config file. This is a small
 //! utility, deliberately **not** a feature module (so `commands/` contains exactly the four
 //! workflows). It never reads or writes Agy's settings, never runs Agy, and stores no secrets.
+//!
+//! Modes: interactive (default), `--show` (print the file or the defaults, write nothing) and
+//! `--reset` (back the file up, then write the defaults). Each question shows the current value as
+//! its default, so pressing Enter changes nothing; an invalid answer is explained and asked again.
+//! A malformed existing file is copied aside (never deleted) and setup starts from the defaults.
+//! The Agy path is asked only when `agy` is not on `PATH` or an override already exists, and the
+//! terminal-emulator override only on non-Windows systems.
+//!
+//! `main` is the thin handler (real config path, real prompter, a `PATH` lookup); `run` takes all of
+//! those as parameters so tests can drive it. The schema and validation live in `config.rs`; the
+//! design is in `docs/plan/03-cli-and-config.md`. Tests are at the bottom of this file.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +31,9 @@ pub fn main(args: SetupArgs) -> Result<u8> {
     run(&args, &path, &mut prompter, agy_on_path)
 }
 
+/// Testable core of `work setup`: `path` is the config file, `prompter` supplies answers and
+/// `agy_on_path` is the result of looking up `agy` on `PATH`. Returns exit code 0 on success; the
+/// config is validated by `config::save` before it is written atomically.
 pub fn run(
     args: &SetupArgs,
     path: &Path,
@@ -150,6 +164,7 @@ pub fn run(
     Ok(0)
 }
 
+/// The word the user types (and the config stores) for a terminal mode.
 fn mode_name(mode: TerminalMode) -> &'static str {
     match mode {
         TerminalMode::New => "new",
@@ -158,6 +173,8 @@ fn mode_name(mode: TerminalMode) -> &'static str {
     }
 }
 
+/// Parse a typed terminal mode (`new`, `current` or `auto`, case-insensitive); the error is the
+/// message shown before asking again.
 fn parse_mode(s: &str) -> std::result::Result<TerminalMode, String> {
     match s.trim().to_lowercase().as_str() {
         "new" => Ok(TerminalMode::New),
@@ -167,6 +184,8 @@ fn parse_mode(s: &str) -> std::result::Result<TerminalMode, String> {
     }
 }
 
+/// Accept an Agy path only if it is absolute, named like Agy (`config::validate_agy_path`) and an
+/// existing file.
 fn check_agy_path(value: &str) -> std::result::Result<(), String> {
     config::validate_agy_path(value).map_err(|e| e.to_string())?;
     if Path::new(value).is_file() {
@@ -176,7 +195,8 @@ fn check_agy_path(value: &str) -> std::result::Result<(), String> {
     }
 }
 
-/// Keep asking until `parse` accepts the answer.
+/// Keep asking until `parse` accepts the answer. `default` is shown and used for an empty reply;
+/// a rejected answer prints `parse`'s message as a warning and asks again.
 fn ask_until<T>(
     prompter: &mut dyn Prompter,
     label: &str,
@@ -193,6 +213,9 @@ fn ask_until<T>(
 }
 
 /// An optional string setting: Enter keeps the current value (or none), `none` clears it.
+///
+/// The current value is offered as the prompt default, so an empty reply returns `None` only when
+/// there was no current value; `check` validates any other answer and a rejection asks again.
 fn ask_optional(
     prompter: &mut dyn Prompter,
     label: &str,

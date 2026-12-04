@@ -4,40 +4,57 @@
 //! No colour, no cursor movement, no raw mode, no alternate screen: output stays readable in any
 //! terminal (and `NO_COLOR` is trivially respected). Commands take `&mut dyn Prompter` so tests can
 //! script the answers.
+//!
+//! Output conventions: result and information lines go to stdout (`info`, `ok`, `heading`);
+//! warnings and errors go to stderr (`warn`, `fail`, `error`). Status lines are prefixed `✓`, `!`
+//! and `✗`. Prompts are `? label [default]: ` lines read from stdin; closed input is an error that
+//! tells the user to pass a flag instead of hanging (see `StdinPrompter`).
+//!
+//! Only `commands/*`, `setup` and the worker talk to the user; services never prompt (the runner's
+//! terminal-mode question goes through a `Prompter`). The worker has its own window output in
+//! `worker.rs`. Design: `docs/plan/02-architecture.md` (section "Output style").
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, IsTerminal, Write};
 
 use crate::errors::{io_err, Result, WorkError};
 
+/// Print the command heading, `WORK / <NAME>`, followed by a blank line.
 pub fn heading(name: &str) {
     println!("WORK / {}\n", name.to_uppercase());
 }
 
+/// Print a plain line to stdout.
 pub fn info(msg: &str) {
     println!("{msg}");
 }
 
+/// Print an empty line to stdout.
 pub fn blank() {
     println!();
 }
 
+/// Print a success line (`✓ …`) to stdout. Use only for something that really happened.
 pub fn ok(msg: &str) {
     println!("✓ {msg}");
 }
 
+/// Print a warning line (`! …`) to stderr.
 pub fn warn(msg: &str) {
     eprintln!("! {msg}");
 }
 
+/// Print a failure line (`✗ …`) to stderr.
 pub fn fail(msg: &str) {
     eprintln!("✗ {msg}");
 }
 
+/// Print a `WorkError` as a failure line; `main` calls this before exiting with `err.exit_code()`.
 pub fn error(err: &WorkError) {
     fail(&err.to_string());
 }
 
+/// Whether standard input is an interactive terminal (as opposed to a pipe or file).
 pub fn stdin_is_tty() -> bool {
     io::stdin().is_terminal()
 }
@@ -80,9 +97,12 @@ pub fn collect_multiline(reader: &mut dyn BufRead) -> io::Result<String> {
     Ok(lines.join("\n"))
 }
 
+/// How commands ask the user questions. Commands take `&mut dyn Prompter`, so production code uses
+/// `StdinPrompter` and tests use `ScriptedPrompter` with canned answers.
 pub trait Prompter {
     /// Ask for one line. An empty reply yields `default` (or an empty string).
     fn input(&mut self, label: &str, default: Option<&str>) -> Result<String>;
+    /// Ask a yes/no question; an empty reply yields `default`, an unrecognised one asks again.
     fn confirm(&mut self, label: &str, default: bool) -> Result<bool>;
     /// Ask for several lines, ended by a line containing only ".".
     fn multiline(&mut self, label: &str) -> Result<String>;
@@ -92,6 +112,9 @@ pub trait Prompter {
 pub struct StdinPrompter;
 
 impl StdinPrompter {
+    /// Read one line (newline removed). At end of input: `Cancelled` on a terminal (the user pressed
+    /// Ctrl+D / Ctrl+Z), otherwise an `Invalid` error naming the fix (pass the value as a flag), so a
+    /// script without input fails instead of waiting.
     fn read_required(&self) -> Result<String> {
         let mut buf = String::new();
         let n = io::stdin()
@@ -154,12 +177,15 @@ impl Prompter for StdinPrompter {
     }
 }
 
-/// Test helper: answers come from a queue (one entry per prompt, in order).
+/// Test helper: answers come from a queue (one entry per prompt, in order). Asking more questions
+/// than there are answers is an `Invalid` error, which makes unexpected extra prompts fail a test.
 pub struct ScriptedPrompter {
     answers: VecDeque<String>,
 }
 
 impl ScriptedPrompter {
+    /// Queue the answers, consumed one per `input` / `confirm` / `multiline` call. A multi-line
+    /// answer is a single entry that may contain `\n`.
     pub fn new<I, S>(answers: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -170,6 +196,7 @@ impl ScriptedPrompter {
         }
     }
 
+    /// Take the next queued answer, or fail when the queue is empty.
     fn next(&mut self) -> Result<String> {
         self.answers
             .pop_front()

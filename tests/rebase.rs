@@ -4,6 +4,12 @@
 //! The fake performs the rebase and the pinned `--force-with-lease` push itself, so these tests show
 //! the filled template really drives a correct rebase and that WORK believes the result only when
 //! the repository agrees. Needs the example built: run plain `cargo test` (builds examples).
+//!
+//! Setup shared by the tests: `env()` points `WORK_HOME` at a temporary folder and installs a copy
+//! of the `fake_agy` example there under the name `agy`; `config()` makes WORK use it; `repo()`
+//! builds the "main moved on after feature-x branched" situation; the pull-request lookup is
+//! replaced by `no_pr`, so `gh` is never needed. Tests run with `--terminal current`, so the whole
+//! run (runner, worker, post-check) finishes inside the test process.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +23,7 @@ use git_gud::errors::WorkError;
 use git_gud::services::github::PrLookup;
 use git_gud::ui::ScriptedPrompter;
 
+/// Run `git` in `dir` with a fixed identity; panic on failure, return trimmed stdout.
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
@@ -35,11 +42,15 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// Process-wide test environment: the temporary `WORK_HOME` and the fake Agy installed in it.
 struct Env {
     _home: tempfile::TempDir,
+    /// Path of the copy of the `fake_agy` example, named `agy` because WORK accepts only that name.
     agy: PathBuf,
 }
 
+/// Create the shared [`Env`] once (tests run in one process, so `WORK_HOME` is set only once).
+/// Fails with a hint if the `fake_agy` example has not been built.
 fn env() -> &'static Env {
     static ENV: OnceLock<Env> = OnceLock::new();
     ENV.get_or_init(|| {
@@ -63,6 +74,7 @@ fn env() -> &'static Env {
     })
 }
 
+/// A config that uses the fake Agy, never touches the clipboard and keeps every session folder.
 fn config() -> Config {
     let mut cfg = Config::default();
     cfg.agy.executable = Some(env().agy.to_string_lossy().to_string());
@@ -72,9 +84,12 @@ fn config() -> Config {
     cfg
 }
 
+/// A temporary bare remote and a working repository (removed on drop).
 struct Repo {
     _tmp: tempfile::TempDir,
+    /// The bare repository acting as `origin`.
     remote: PathBuf,
+    /// The working repository `rebase` runs in.
     work: PathBuf,
 }
 
@@ -110,6 +125,7 @@ fn repo() -> Repo {
     Repo { _tmp: tmp, remote, work }
 }
 
+/// `RebaseArgs` for `--terminal current --no-copy`, with optional `--base` and `--yes`.
 fn args(base: Option<&str>, yes: bool) -> RebaseArgs {
     RebaseArgs {
         base: base.map(str::to_string),
@@ -120,10 +136,13 @@ fn args(base: Option<&str>, yes: bool) -> RebaseArgs {
     }
 }
 
+/// Pull-request lookup stand-in: behaves as if `gh` were missing, so the base is unconfirmed
+/// unless `--base` is given.
 fn no_pr(_: &Path) -> PrLookup {
     PrLookup::NotAvailable("tests have no GitHub".to_string())
 }
 
+/// Run `rebase::run` in the repository with no scripted answers: any unexpected question fails.
 fn run(repo: &Repo, args: &RebaseArgs) -> Result<u8, WorkError> {
     let mut prompter = ScriptedPrompter::new(Vec::<String>::new());
     rebase::run(args, &config(), &repo.work, &mut prompter, &no_pr)

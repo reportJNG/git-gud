@@ -16,6 +16,12 @@
 //!   rebase    (chosen when the task is the `work rebase` template) really runs `git rebase` and the
 //!             pinned `--force-with-lease` push; a file `.fake-agy-skip` in the repository makes it
 //!             do nothing while still reporting success
+//!
+//! Exit codes outside the scenarios: 64 = unexpected command-line arguments, 65 = stdin was not a
+//! single valid `user` event, 66 = unknown scenario. The expected arguments mirror what
+//! `services::agy_runner` passes to the real Agy; if the runner's flags change, update
+//! `EXPECTED_ARGS` here. Used by `tests/runner.rs` and `tests/rebase.rs` through the
+//! `fake_agy` example target declared in `Cargo.toml`.
 
 use std::io::{Read, Write};
 use std::process::Command;
@@ -25,6 +31,8 @@ use serde_json::{json, Value};
 /// The first line of the rebase task template; selects the `rebase` scenario.
 const REBASE_TASK_START: &str = "You are updating an existing pull request branch";
 
+/// The arguments the runner must pass, in order, followed by exactly one more (the `--add-dir`
+/// folder). Anything else is rejected with exit code 64.
 const EXPECTED_ARGS: [&str; 6] = [
     "--input-format",
     "stream-json",
@@ -34,13 +42,16 @@ const EXPECTED_ARGS: [&str; 6] = [
     "--add-dir",
 ];
 
+/// First line of the global pre-prompt; the `success` scenario reports whether it came first.
 const PRE_PROMPT_START: &str = "You are executing a task submitted through WORK CLI.";
 
+/// Print one JSON event as a line on stdout and flush immediately (the runner reads line by line).
 fn emit(value: Value) {
     println!("{value}");
     let _ = std::io::stdout().flush();
 }
 
+/// Emit the `init` event that opens every normal session.
 fn init() {
     let cwd = std::env::current_dir()
         .map(|p| p.to_string_lossy().to_string())
@@ -52,6 +63,7 @@ fn init() {
     }));
 }
 
+/// Emit a streamed `agent_response` text fragment for step `index`.
 fn delta(index: i64, text: &str) {
     emit(json!({
         "event": "step_update",
@@ -64,6 +76,7 @@ fn delta(index: i64, text: &str) {
     }));
 }
 
+/// Emit the final `result` event with a status (`SUCCESS` / `ERROR`) and optional response or error.
 fn result(status: &str, response: Option<&str>, error: Option<&str>) {
     let mut payload = json!({ "status": status, "duration_seconds": 0.1 });
     if let Some(r) = response {
@@ -86,6 +99,7 @@ fn extract_task(content: &str) -> Option<String> {
     Some(lines[begin + 1..end].join("\n"))
 }
 
+/// Run `git` in the current directory; `Err` carries Git's stderr.
 fn git_ok(args: &[&str]) -> Result<(), String> {
     let out = Command::new("git")
         .args(args)
@@ -98,6 +112,7 @@ fn git_ok(args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// First whitespace-separated word of `text` (empty if none).
 fn first_token(text: &str) -> &str {
     text.split_whitespace().next().unwrap_or("")
 }
@@ -139,6 +154,8 @@ fn fake_rebase(task: &str) -> Result<String, String> {
     Ok("rebased and pushed (fake)".to_string())
 }
 
+/// Validate the arguments, read the one `user` event, pick the scenario from the task's first
+/// line (or `rebase` for the rebase template) and play it.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args_ok = args.len() == EXPECTED_ARGS.len() + 1

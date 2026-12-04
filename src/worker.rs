@@ -6,6 +6,21 @@
 //! response, and keep the window open until Enter when it runs in its own window. It is an internal
 //! process, not a fifth feature. `agy_runner::run` starts it in a new terminal, or calls
 //! `run_session` directly for `--terminal current`.
+//!
+//! Flow of `run_session`: read `request.json` → `validate_request` → spawn Agy
+//! (the runner's shared command builder) → one writer thread sends the `user` event, two reader threads feed a
+//! channel → the main loop renders/logs events until the pipes close (handling Ctrl+C: a grace
+//! period, then a kill) → `agy_events::evaluate` decides the state → for rebase only, the real Git
+//! state is re-checked and can downgrade a "success" to `Failed` → the response is saved and
+//! optionally copied → `status.json` is written.
+//!
+//! Files written into the session folder: `stdout.log` (raw events), `stderr.log`, `combined.log`
+//! (what the window showed), `response.txt` and `status.json`. Everything shown comes from a model
+//! that read untrusted content, so terminal escape sequences are stripped before display.
+//!
+//! The worker never prompts for anything except the final "press Enter" and never decides an outcome
+//! from Agy's wording. Design: `docs/plan/05-agy-runner.md`. Tests: `tests/runner.rs`,
+//! `tests/rebase.rs` (with `tests/support/fake_agy.rs`) and the unit tests below.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
@@ -34,13 +49,20 @@ const POST_KILL_SECONDS: u64 = 3;
 /// Ctrl+C / terminal-close signals seen so far (set by the `ctrlc` handler).
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
 
+/// What `run_session` reports back to its caller once the session is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Finished {
+    /// Final state recorded in `status.json`.
     pub state: SessionState,
+    /// Process exit code for that state (see `exit_code_for`).
     pub exit_code: u8,
 }
 
 /// Handler for the hidden `work __worker <session-id>`.
+///
+/// Always runs in its own window. If the session cannot be opened there is nothing to run, so the
+/// error is shown in the window, the window waits for Enter, and the error is returned (exit code
+/// from `WorkError::exit_code`).
 pub fn main(args: WorkerArgs) -> Result<u8> {
     let opened = paths::sessions_dir().and_then(|dir| sessions::open(&dir, &args.session_id));
     match opened {
@@ -58,6 +80,13 @@ pub fn main(args: WorkerArgs) -> Result<u8> {
 
 /// Run one prepared session. `window` = this is its own console window (keep it open until Enter
 /// when the request says so, set the title, use the console devices on Windows).
+///
+/// Failures before Agy starts (unreadable request, failed validation, spawn error) are recorded as
+/// `Failed` through `fail_early` and returned as `Ok(Finished)`; an `Err` is not used for them. The
+/// outcome of a started run comes only from `agy_events::evaluate` and, for rebase, the Git
+/// post-check. The clipboard is touched only for `Completed` / `Incomplete` runs, and a failed copy
+/// never changes the outcome. The first Ctrl+C asks Agy to stop (it gets `GRACE_SECONDS`); a second
+/// one, or the timeout, kills it.
 pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
     SIGNALS.store(0, Ordering::SeqCst);
     // A second call in the same process (tests) simply keeps the first handler.
@@ -305,6 +334,8 @@ pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
     })
 }
 
+/// Process exit code for a final run state: completed 0, incomplete 4 (partial result), failed 1,
+/// interrupted 130. Matches the table in `docs/plan/02-architecture.md`.
 pub fn exit_code_for(state: RunState) -> u8 {
     match state {
         RunState::Completed => 0,
@@ -317,6 +348,11 @@ pub fn exit_code_for(state: RunState) -> u8 {
 // ───────────────────────────── validation ─────────────────────────────
 
 /// Everything that must hold before Agy is started. Returns the Agy executable and the directory.
+///
+/// Checks, in order: the request belongs to this session; the prompt begins with
+/// `GLOBAL_PRE_PROMPT` (the mandatory safety preamble: no switch skips this); the prompt is not too
+/// large; the working directory still exists; the executable is named like Agy (`agy`, `agy.exe`,
+/// `agy.cmd`, `agy.bat`) and is a file. Nothing here touches Agy's settings.
 pub fn validate_request(request: &Request, session: &Session) -> Result<(PathBuf, PathBuf)> {
     if request.id != session.id {
         return Err(WorkError::Failed(format!(
@@ -357,6 +393,8 @@ pub fn validate_request(request: &Request, session: &Session) -> Result<(PathBuf
     Ok((exe, cwd))
 }
 
+/// Whether the directory Agy reported equals the one WORK asked for. Compares canonical paths when
+/// both exist, otherwise the text without trailing separators.
 fn same_dir(reported: &str, expected: &Path) -> bool {
     match (fs::canonicalize(reported), fs::canonicalize(expected)) {
         (Ok(a), Ok(b)) => a == b,
@@ -369,8 +407,11 @@ fn same_dir(reported: &str, expected: &Path) -> bool {
 
 // ───────────────────────────── event handling ─────────────────────────────
 
+/// One line from Agy, sent from a reader thread to the main loop.
 enum Msg {
+    /// A line of Agy's standard output (normally one stream-json event).
     Out(String),
+    /// A line of Agy's standard error (diagnostics).
     Err(String),
 }
 
@@ -427,6 +468,10 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Opt
     }
 }
 
+/// Read `reader` line by line on its own thread and forward each line (bounded by
+/// `MAX_LINE_BYTES`, lossily decoded as UTF-8, with a marker when cut) as `Msg::Err` when
+/// `is_stderr` is set, otherwise `Msg::Out`. Ends at end of input, a read error or when the
+/// receiver is gone.
 fn spawn_reader<R: Read + Send + 'static>(reader: R, tx: Sender<Msg>, is_stderr: bool) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
@@ -448,30 +493,40 @@ fn spawn_reader<R: Read + Send + 'static>(reader: R, tx: Sender<Msg>, is_stderr:
     })
 }
 
+/// Facts collected from Agy's output while it runs; the input to `agy_events::evaluate`.
 #[derive(Default)]
 struct RunData {
+    /// An `init` event arrived, i.e. Agy really started a stream-json session.
     saw_init: bool,
     conversation_id: Option<String>,
     permission_mode: Option<String>,
+    /// The final `result` event, if any.
     result: Option<AgyResult>,
+    /// Distinct refused actions, from tool errors, `denied_actions` events and diagnostics.
     denials: Vec<String>,
+    /// Assistant text seen as `text_delta`s; the fallback response when there is no `result.response`.
     streamed: String,
     /// The streamed text hit `MAX_STREAMED_BYTES`; later text was shown but not kept.
     streamed_truncated: bool,
+    /// Bounded copy of Agy's diagnostics, used in the outcome message.
     stderr_text: String,
+    /// Step indexes whose tool call was already announced, so each is shown once.
     seen_tool_steps: HashSet<i64>,
+    /// Stdout lines that were not valid events (echoed to the window, still logged).
     non_json_lines: usize,
     /// The directory WORK asked Agy to work in (to spot a mismatch in the `init` event).
     expected_cwd: Option<PathBuf>,
 }
 
 impl RunData {
+    /// Record a refusal unless it is a duplicate or `MAX_DENIALS` is reached.
     fn push_denial(&mut self, text: String) {
         if self.denials.len() < MAX_DENIALS && !self.denials.contains(&text) {
             self.denials.push(text);
         }
     }
 
+    /// Keep streamed assistant text up to `MAX_STREAMED_BYTES`; beyond that set `streamed_truncated`.
     fn keep_streamed(&mut self, delta: &str) {
         if self.streamed.len() + delta.len() <= MAX_STREAMED_BYTES {
             self.streamed.push_str(delta);
@@ -480,6 +535,8 @@ impl RunData {
         }
     }
 
+    /// Keep a diagnostic line while the total stays under `MAX_STDERR_BYTES`; later lines are only
+    /// logged to disk.
     fn keep_stderr(&mut self, line: &str) {
         if self.stderr_text.len() + line.len() < MAX_STDERR_BYTES {
             self.stderr_text.push_str(line);
@@ -488,12 +545,17 @@ impl RunData {
     }
 }
 
+/// The raw log files of a session. A file that cannot be opened is skipped silently: logging is
+/// best effort and must never stop a run.
 struct Logs {
+    /// `stdout.log`: every raw line Agy wrote to stdout.
     stdout: Option<File>,
+    /// `stderr.log`: every raw line Agy wrote to stderr.
     stderr: Option<File>,
 }
 
 impl Logs {
+    /// Open (append mode) the stdout and stderr logs of `session`.
     fn open(session: &Session) -> Self {
         let open = |p: PathBuf| OpenOptions::new().create(true).append(true).open(p).ok();
         Logs {
@@ -503,6 +565,7 @@ impl Logs {
     }
 }
 
+/// Append `line` plus a newline to an optional log file; write errors are ignored.
 fn append_line(file: &mut Option<File>, line: &str) {
     if let Some(f) = file.as_mut() {
         let _ = f.write_all(line.as_bytes());
@@ -510,6 +573,10 @@ fn append_line(file: &mut Option<File>, line: &str) {
     }
 }
 
+/// Process one stdout line: log it raw, parse it with `agy_events::parse_line`, and update `data`
+/// and the window. Assistant text is streamed, each tool call is announced once, tool errors that
+/// look like permission refusals and `denied_actions` events are recorded as denials, and a line
+/// that is not an event is echoed (truncated) as `[agy output]`.
 fn handle_stdout(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs) {
     append_line(&mut logs.stdout, line);
     match agy_events::parse_line(line) {
@@ -572,6 +639,8 @@ fn handle_stdout(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs)
     }
 }
 
+/// Process one stderr line: log it raw, keep a bounded copy, echo it as `[agy stderr]`, and record
+/// it as a denial when it looks like one. Blank lines are only logged.
 fn handle_stderr(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs) {
     append_line(&mut logs.stderr, line);
     if line.trim().is_empty() {
@@ -587,14 +656,22 @@ fn handle_stderr(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs)
 // ───────────────────────────── console output ─────────────────────────────
 
 /// Writes to the console and to `combined.log` (what the window showed).
+///
+/// All text passes through `clipboard::strip_ansi`, so escape sequences from Agy never reach the
+/// terminal or the log.
 struct Tee {
+    /// The console: the window's `CONOUT$` on Windows when `window`, otherwise stdout.
     out: Box<dyn Write>,
+    /// `combined.log`, or `None` if it could not be opened or is not wanted.
     log: Option<File>,
+    /// The last write did not end in a newline (streamed text), so `line` must start a new line.
     mid_line: bool,
+    /// This is the worker's own window (enables the title and the Windows console devices).
     window: bool,
 }
 
 impl Tee {
+    /// Output to the console and to the session's `combined.log`.
     fn new(session: &Session, window: bool) -> Self {
         let log = OpenOptions::new()
             .create(true)
@@ -609,6 +686,7 @@ impl Tee {
         }
     }
 
+    /// Console output only: used when there is no session folder to log to.
     fn console_only(window: bool) -> Self {
         Tee {
             out: console_out(window),
@@ -618,6 +696,7 @@ impl Tee {
         }
     }
 
+    /// Test helper: write to `out` instead of the console, with no log file.
     #[cfg(test)]
     fn with_writer(out: Box<dyn Write>) -> Self {
         Tee {
@@ -628,6 +707,8 @@ impl Tee {
         }
     }
 
+    /// Set the terminal title (control characters removed) with an OSC 0 sequence. Only done in a
+    /// Unix window; on Windows no title is set here.
     fn set_title(&mut self, title: &str) {
         // Terminal title via the standard OSC 0 sequence, on Linux windows only.
         if cfg!(unix) && self.window {
@@ -637,6 +718,7 @@ impl Tee {
         }
     }
 
+    /// Write raw text (escape sequences stripped) to the console and the log, with no newline added.
     fn text(&mut self, s: &str) {
         // Everything shown comes from Agy, a model that read files and web pages. Escape sequences
         // in it must never reach the terminal (they could retitle it, hide text, or worse).
@@ -652,6 +734,7 @@ impl Tee {
         self.mid_line = !clean.ends_with('\n');
     }
 
+    /// Write one full line, first ending any half-written streamed line.
     fn line(&mut self, s: &str) {
         if self.mid_line {
             self.text("\n");
@@ -659,14 +742,17 @@ impl Tee {
         self.text(&format!("{s}\n"));
     }
 
+    /// A success line, prefixed `✓`.
     fn ok(&mut self, s: &str) {
         self.line(&format!("✓ {s}"));
     }
 
+    /// A warning line, prefixed `!`. Unlike `ui::warn` it goes to the window, not to stderr.
     fn warn(&mut self, s: &str) {
         self.line(&format!("! {s}"));
     }
 
+    /// A failure line, prefixed `✗`.
     fn fail(&mut self, s: &str) {
         self.line(&format!("✗ {s}"));
     }
@@ -691,6 +777,8 @@ mod win_console {
     }
 }
 
+/// Where the worker writes: in its own window on Windows the console device `CONOUT$` (the window
+/// is started with null standard handles), with UTF-8 output enabled; otherwise stdout.
 #[cfg(windows)]
 fn console_out(window: bool) -> Box<dyn Write> {
     // The window was started with null standard handles; talk to its console directly.
@@ -703,11 +791,14 @@ fn console_out(window: bool) -> Box<dyn Write> {
     Box::new(io::stdout())
 }
 
+/// Where the worker writes: stdout (the terminal the worker runs in).
 #[cfg(not(windows))]
 fn console_out(_window: bool) -> Box<dyn Write> {
     Box::new(io::stdout())
 }
 
+/// Block until the user presses Enter (reads `CONIN$` in a Windows window, else stdin). Errors and
+/// end of input simply return, so a closed stdin never hangs the worker.
 fn wait_for_enter(window: bool) {
     let mut line = String::new();
     #[cfg(windows)]
@@ -721,6 +812,7 @@ fn wait_for_enter(window: bool) {
     let _ = io::stdin().read_line(&mut line);
 }
 
+/// Write `status.json`; a failure is shown as a warning and does not stop the run.
 fn save_status(session: &Session, status: &Status, tee: &mut Tee) {
     if let Err(e) = sessions::write_status(session, status) {
         tee.warn(&format!("could not save the session status: {e}"));
@@ -728,6 +820,9 @@ fn save_status(session: &Session, status: &Status, tee: &mut Tee) {
 }
 
 /// A failure before Agy ran: say so, record it, and keep the window readable.
+///
+/// Writes a `Failed` status with `message`, waits for Enter when `wait` is set, and returns
+/// `Finished` with exit code 1.
 fn fail_early(session: &Session, tee: &mut Tee, window: bool, wait: bool, message: &str) -> Finished {
     tee.fail(message);
     let status = Status {
@@ -754,6 +849,7 @@ mod tests {
     use crate::services::sessions::Origin;
     use std::sync::{Arc, Mutex};
 
+    /// A cloneable in-memory writer, so a test can read back what a `Tee` displayed.
     #[derive(Clone, Default)]
     struct SharedBuf(Arc<Mutex<Vec<u8>>>);
 
@@ -773,6 +869,7 @@ mod tests {
         }
     }
 
+    /// Build an agent-origin `Request` for `session` with the given prompt, directory and executable.
     fn request(session: &Session, prompt: String, cwd: &Path, exe: &Path) -> Request {
         Request {
             id: session.id.clone(),

@@ -8,6 +8,12 @@
 //! <cache>/sessions/<YYYYMMDDTHHMMSSZ-xxxx>/
 //!   request.json  status.json  stdout.log  stderr.log  combined.log  response.txt
 //! ```
+//!
+//! `request.json` is written once by the runner (`agy_runner::run`); `status.json` starts as
+//! `pending` and is then owned by the worker (`worker.rs`), which moves it to `running` and a final
+//! state. The runner reads it only to confirm start-up. Session ids are validated before they are
+//! used as a path, and directories and files are owner-only on Unix. Design:
+//! `docs/plan/05-agy-runner.md`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,40 +26,56 @@ use crate::paths;
 use crate::services::agy_events::RunState;
 use crate::services::git::RebaseExpect;
 
+/// Which command created the session (stored in `request.json`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Origin {
+    /// `work agent`.
     Agent,
+    /// `work rebase`.
     Rebase,
 }
 
 /// Everything the worker needs, written by the runner before the window opens.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
+    /// Session id (`YYYYMMDDTHHMMSSZ-xxxx`), equal to the directory name.
     pub id: String,
+    /// UTC creation time, `2026-12-03T20:30:15Z` form.
     pub created_at: String,
     pub origin: Origin,
+    /// Working directory Agy runs in (also passed as `--add-dir`).
     pub cwd: String,
+    /// Window / heading title, for example `WORK rebase`.
     pub title: String,
+    /// Copy the final response to the clipboard when the run completes.
     pub copy_output: bool,
+    /// Absolute path of the Agy executable chosen by the runner.
     pub agy_exe: String,
     /// The composed prompt (global pre-prompt first).
     pub prompt: String,
     /// Keep the window open until Enter (a separate window); false when running in this terminal.
     pub wait_for_enter: bool,
+    /// For `work rebase`: what the worker must verify in the real repository after Agy exits.
     #[serde(default)]
     pub post_check: Option<RebaseExpect>,
 }
 
+/// Lifecycle of a session as recorded in `status.json`.
+///
+/// `Completed`, `Incomplete`, `Failed` and `Interrupted` mirror `agy_events::RunState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
+    /// Request written, worker not started yet (the default).
     Pending,
+    /// The worker has started and is running Agy.
     Running,
     Completed,
     Incomplete,
     Failed,
     Interrupted,
+    /// The runner could not open a worker window; Agy never ran.
     LaunchFailed,
 }
 
@@ -64,6 +86,7 @@ impl Default for SessionState {
 }
 
 impl SessionState {
+    /// True for every state except `Pending` and `Running`; also decides what retention may delete.
     pub fn is_final(self) -> bool {
         !matches!(self, SessionState::Pending | SessionState::Running)
     }
@@ -80,19 +103,27 @@ impl From<RunState> for SessionState {
     }
 }
 
+/// Contents of `status.json`: the structured facts of a run. Every field has a default so a
+/// partially written or older file still loads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Status {
     pub state: SessionState,
+    /// Human-readable reason for the current state (for example why a run failed).
     pub message: Option<String>,
     pub worker_pid: Option<u32>,
     pub agy_pid: Option<u32>,
+    /// Agy's process exit code; `None` when it was killed by a signal or has not exited.
     pub exit_code: Option<i32>,
+    /// `result.status` reported by Agy (`SUCCESS`, `ERROR`, ...).
     pub agy_status: Option<String>,
     pub conversation_id: Option<String>,
     pub permission_mode: Option<String>,
+    /// Every action Agy reported as refused; a non-empty list makes a run `incomplete`.
     pub denials: Vec<String>,
+    /// Whether the response was copied; `None` when no copy was attempted.
     pub copied: Option<bool>,
+    /// Why the copy did not happen, or what was used.
     pub clipboard_note: Option<String>,
     pub started_at: Option<String>,
     pub ended_at: Option<String>,
@@ -100,6 +131,8 @@ pub struct Status {
     pub post_check: Vec<String>,
 }
 
+/// Handle to one session directory. Obtain it from `create` or `open`, never by building the path
+/// by hand.
 #[derive(Debug, Clone)]
 pub struct Session {
     pub id: String,
@@ -107,21 +140,27 @@ pub struct Session {
 }
 
 impl Session {
+    /// `request.json`: the task and settings written by the runner.
     pub fn request_path(&self) -> PathBuf {
         self.dir.join("request.json")
     }
+    /// `status.json`: state and facts, owned by the worker once it starts.
     pub fn status_path(&self) -> PathBuf {
         self.dir.join("status.json")
     }
+    /// `stdout.log`: Agy's raw stream-json events.
     pub fn stdout_log(&self) -> PathBuf {
         self.dir.join("stdout.log")
     }
+    /// `stderr.log`: Agy's diagnostics.
     pub fn stderr_log(&self) -> PathBuf {
         self.dir.join("stderr.log")
     }
+    /// `combined.log`: what the worker window showed.
     pub fn combined_log(&self) -> PathBuf {
         self.dir.join("combined.log")
     }
+    /// `response.txt`: the final response text (escape sequences removed).
     pub fn response_path(&self) -> PathBuf {
         self.dir.join("response.txt")
     }
@@ -129,6 +168,7 @@ impl Session {
 
 // ───────────────────────────── time (UTC, no dependency) ─────────────────────────────
 
+/// Seconds since the Unix epoch (0 if the clock is before it).
 pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -150,6 +190,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// Split epoch seconds into (year, month, day, hour, minute, second) in UTC.
 fn split_time(secs: u64) -> (i64, u32, u32, u64, u64, u64) {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -169,6 +210,7 @@ pub fn id_stamp(secs: u64) -> String {
     format!("{y:04}{m:02}{d:02}T{hh:02}{mm:02}{ss:02}Z")
 }
 
+/// The current time as `format_utc` text.
 pub fn now_string() -> String {
     format_utc(unix_now())
 }
@@ -241,6 +283,7 @@ pub fn open(sessions_dir: &Path, id: &str) -> Result<Session> {
     })
 }
 
+/// Pretty-print `value` as JSON and write it atomically (owner-only on Unix).
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| WorkError::Failed(format!("cannot serialise {}: {e}", path.display())))?;
@@ -248,30 +291,36 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     paths::atomic_write(path, &bytes)
 }
 
+/// Read and parse a JSON file; the error names the file.
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
     let text = fs::read_to_string(path).map_err(io_err(format!("reading {}", path.display())))?;
     serde_json::from_str(&text)
         .map_err(|e| WorkError::Failed(format!("{} is not valid: {e}", path.display())))
 }
 
+/// Write `request.json` (atomic).
 pub fn write_request(session: &Session, request: &Request) -> Result<()> {
     write_json(&session.request_path(), request)
 }
 
+/// Read `request.json`.
 pub fn read_request(session: &Session) -> Result<Request> {
     read_json(&session.request_path())
 }
 
+/// Write `status.json` (atomic, so a polling reader never sees a half-written file).
 pub fn write_status(session: &Session, status: &Status) -> Result<()> {
     write_json(&session.status_path(), status)
 }
 
+/// Read `status.json`; an error if it does not exist yet or is not valid.
 pub fn read_status(session: &Session) -> Result<Status> {
     read_json(&session.status_path())
 }
 
 // ───────────────────────────── retention ─────────────────────────────
 
+/// Whether the directory was last modified more than 24 hours ago (false if that is unknown).
 fn older_than_a_day(dir: &Path) -> bool {
     fs::metadata(dir)
         .and_then(|m| m.modified())
@@ -281,6 +330,8 @@ fn older_than_a_day(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A session may be deleted when its state is final, or when it is unreadable or still marked
+/// running but untouched for a day. A recent running session is never deleted.
 fn is_prunable(dir: &Path) -> bool {
     match read_json::<Status>(&dir.join("status.json")) {
         Ok(status) if status.state.is_final() => true,

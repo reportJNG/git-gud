@@ -10,6 +10,9 @@ use git_gud::commands::{agent, rebase, ship, workspace};
 use git_gud::errors::Result;
 use git_gud::{config, setup, ui, worker};
 
+/// Parse the command line, run the chosen handler and turn its result into the process exit
+/// code. Errors are printed once through `ui::error`; their exit code comes from
+/// `WorkError::exit_code`.
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match dispatch(cli) {
@@ -21,6 +24,9 @@ fn main() -> ExitCode {
     }
 }
 
+/// Route a parsed command to its handler. The configuration is loaded (and validated) only for
+/// the commands that are handed it, so `work setup` can still repair a broken config file (it
+/// loads the file itself, tolerantly) and `work` alone only prints help.
 fn dispatch(cli: Cli) -> Result<u8> {
     let Some(command) = cli.command else {
         // `work` alone shows compact help and never starts a workflow.

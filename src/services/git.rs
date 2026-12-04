@@ -5,6 +5,38 @@
 //! goes through `run_git` / `run_git_inherit`. Credential helpers, SSH keys and hooks keep working
 //! because WORK uses the real `git` executable. Parsers are pure functions so they can be tested
 //! without a repository.
+//!
+//! Callers: `commands/ship.rs`, `commands/workspace.rs`, `commands/rebase.rs` and `worker.rs`.
+//! Design: `docs/plan/02-architecture.md` (section 5, the Git boundary).
+//!
+//! Invariants:
+//!
+//! * Every captured call goes through `run_git`: no shell, an explicit `current_dir`, and
+//!   `GIT_OPTIONAL_LOCKS=0` so read-only inspection never takes repository locks.
+//! * Commands that show progress or may prompt for credentials (push, clone, fetch, the full
+//!   staged diff) use `run_git_inherit` and return only the exit code.
+//! * There is no force-push anywhere in this module; `push_args` has no force option.
+//! * Paths and names are UTF-8 text. Non-UTF-8 names are refused, never converted lossily.
+//!
+//! Public API by purpose:
+//!
+//! * Process boundary: `run_git`, `run_git_ok`, `run_git_inherit`, `GitOutput`, `path_str`.
+//! * Status parsing (pure): `parse_status_v2`, `parse_nul_names`, `Status`, `StatusEntry`,
+//!   `Head`, `operation_in_progress`.
+//! * Repository queries: `repo_info`, `status`, `remotes`, `choose_remote`, `upstream_remote`,
+//!   `ref_exists`, `branch_exists_anywhere`, `rev_parse_opt`, `config_get`, `identity_available`,
+//!   `remote_head_branch`, `remote_branch_exists`.
+//! * Base branch: `choose_base` (pure), `detect_base`, `require_base`.
+//! * Branch names: `precheck_branch_name` (pure), `check_ref_format_branch`.
+//! * Mutations used by `ship`: `switch_create`, `stage_paths`, `commit`, `push_args` (pure),
+//!   `push`, `verify_push`, plus the staged-state helpers `staged_names`, `unexpected_staged`,
+//!   `staged_summary`, `show_staged_diff`.
+//! * Cloning for `workspace`: `clone_branch`, `clone_local_copy`, `clone_summary`.
+//! * Rebase checks: `fetch`, `is_ancestor`, `RebaseExpect`, `rebase_report`, `RebaseReport`,
+//!   `evaluate_report` (pure), `report_lines` (pure).
+//!
+//! The only network-touching Git commands in WORK are `push` and `ls-remote` (`ship`), `clone`
+//! (`workspace`) and `fetch` (`rebase` preflight and post-check).
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -16,14 +48,19 @@ use crate::errors::{io_err, Result, WorkError};
 
 // ───────────────────────────── process boundary ─────────────────────────────
 
+/// Captured result of one Git process.
 #[derive(Debug)]
 pub struct GitOutput {
+    /// Exit code; `-1` when the process ended without one (for example killed by a signal).
     pub code: i32,
+    /// Raw standard output (kept as bytes so `-z` output stays exact).
     pub stdout: Vec<u8>,
+    /// Standard error, lossily decoded and trimmed.
     pub stderr: String,
 }
 
 impl GitOutput {
+    /// `true` when Git exited with code 0.
     pub fn success(&self) -> bool {
         self.code == 0
     }
@@ -34,6 +71,8 @@ impl GitOutput {
     }
 }
 
+/// Map a failure to start Git: a missing executable becomes `MissingTool` (exit code 3), anything
+/// else an `Io` error.
 fn spawn_error(e: io::Error) -> WorkError {
     if e.kind() == io::ErrorKind::NotFound {
         WorkError::MissingTool(
@@ -48,12 +87,17 @@ fn spawn_error(e: io::Error) -> WorkError {
     }
 }
 
+/// Short label for error messages: the first four arguments, space-separated.
 fn describe(args: &[&str]) -> String {
     args.iter().take(4).copied().collect::<Vec<_>>().join(" ")
 }
 
 /// Run `git <args>` in `cwd`, capturing output. A non-zero exit is **not** an error here; only
 /// failing to start Git is.
+///
+/// This is the one place a captured `Command::new("git")` is built. `stdin` (if any) is fed to Git
+/// on a helper thread; `envs` adds environment variables on top of `GIT_OPTIONAL_LOCKS=0`
+/// (for example `GIT_TERMINAL_PROMPT=0` to forbid credential prompts).
 pub fn run_git(
     cwd: &Path,
     args: &[&str],
@@ -119,7 +163,8 @@ pub fn run_git_inherit(cwd: &Path, args: &[&str]) -> Result<i32> {
     Ok(status.code().unwrap_or(-1))
 }
 
-/// Paths are passed to Git as UTF-8 text.
+/// Paths are passed to Git as UTF-8 text. A path that is not valid UTF-8 is an `Invalid` error
+/// instead of being converted lossily.
 pub fn path_str(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| {
         WorkError::Invalid(format!(
@@ -131,33 +176,45 @@ pub fn path_str(path: &Path) -> Result<&str> {
 
 // ───────────────────────────── status parsing ─────────────────────────────
 
+/// What `HEAD` points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Head {
+    /// On a branch (also true for a repository without commits yet).
     Branch(String),
+    /// Detached `HEAD`; `ship` and `rebase` refuse to run.
     Detached,
 }
 
+/// The kind of record in `git status --porcelain=v2` output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
+    /// Record type `1`: a changed tracked path.
     Ordinary,
+    /// Record type `2`: a rename or copy (carries the original path).
     Renamed,
+    /// Record type `u`: a merge conflict.
     Unmerged,
+    /// Record type `?`: a file Git does not track.
     Untracked,
 }
 
+/// One changed path from `git status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusEntry {
+    /// Which porcelain record this came from.
     pub kind: EntryKind,
     /// Index (staged) state letter; `.` = unchanged.
     pub index: char,
     /// Working-tree state letter; `.` = unchanged.
     pub worktree: char,
+    /// Path relative to the repository root, exactly as Git reported it.
     pub path: String,
     /// Original path of a rename/copy.
     pub orig_path: Option<String>,
 }
 
 impl StatusEntry {
+    /// Whether the index holds a change for this entry (ordinary or renamed, index letter not `.`).
     pub fn is_staged(&self) -> bool {
         matches!(self.kind, EntryKind::Ordinary | EntryKind::Renamed) && self.index != '.'
     }
@@ -172,19 +229,26 @@ impl StatusEntry {
     }
 }
 
+/// Parsed `git status --porcelain=v2 --branch`: where `HEAD` is, how it relates to its upstream,
+/// and every changed path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     /// Commit id of HEAD; `None` for a repository without commits.
     pub oid: Option<String>,
+    /// Current branch or detached state.
     pub head: Head,
     /// e.g. `origin/feature`.
     pub upstream: Option<String>,
+    /// Commits on this branch that its upstream lacks (`0` when there is no upstream).
     pub ahead: u32,
+    /// Commits on the upstream that this branch lacks (`0` when there is no upstream).
     pub behind: u32,
+    /// Changed paths, including untracked files.
     pub entries: Vec<StatusEntry>,
 }
 
 impl Status {
+    /// The branch name, or `None` when `HEAD` is detached.
     pub fn branch(&self) -> Option<&str> {
         match &self.head {
             Head::Branch(name) => Some(name),
@@ -197,10 +261,12 @@ impl Status {
         self.entries.iter().any(|e| e.kind != EntryKind::Untracked)
     }
 
+    /// Whether any path is in a merge-conflict state.
     pub fn has_unmerged(&self) -> bool {
         self.entries.iter().any(|e| e.kind == EntryKind::Unmerged)
     }
 
+    /// The untracked entries only.
     pub fn untracked(&self) -> Vec<&StatusEntry> {
         self.entries
             .iter()
@@ -221,6 +287,7 @@ impl Status {
     }
 }
 
+/// The `Precondition` error (exit code 3) used wherever Git reports a non-UTF-8 file name.
 fn non_utf8_path_error() -> WorkError {
     WorkError::Precondition(
         "Git reported a file name that is not valid UTF-8. WORK cannot pass such a name back to Git safely and will not guess; rename that file or use plain git for this repository."
@@ -239,6 +306,9 @@ pub fn parse_nul_names(bytes: &[u8]) -> Result<Vec<String>> {
 }
 
 /// Parse `git status --porcelain=v2 --branch -z` output.
+///
+/// Pure. Fails with `Precondition` on a non-UTF-8 name, and with `Failed` on a malformed record or
+/// when no `branch.head` header is present. Ignored (`!`) records are skipped.
 pub fn parse_status_v2(bytes: &[u8]) -> Result<Status> {
     // Paths must stay exact: a lossy conversion would make WORK stage or compare a different name.
     let text = std::str::from_utf8(bytes).map_err(|_| non_utf8_path_error())?;
@@ -348,6 +418,8 @@ pub fn parse_status_v2(bytes: &[u8]) -> Result<Status> {
 }
 
 /// Name of a merge/rebase/cherry-pick/revert that is still in progress, from the git directory.
+/// Only looks for marker files (`rebase-merge`, `rebase-apply`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`,
+/// `REVERT_HEAD`); no Git process is started.
 pub fn operation_in_progress(git_dir: &Path) -> Option<&'static str> {
     let checks: [(&str, &str); 5] = [
         ("rebase-merge", "rebase"),
@@ -365,7 +437,9 @@ pub fn operation_in_progress(git_dir: &Path) -> Option<&'static str> {
 /// Resolved repository location.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoInfo {
+    /// Top level of the working tree (`git rev-parse --show-toplevel`).
     pub root: PathBuf,
+    /// Absolute path of the git directory; where `operation_in_progress` looks.
     pub git_dir: PathBuf,
 }
 
@@ -465,7 +539,8 @@ mod status_tests {
 
 // ───────────────────────────── repository inspection ─────────────────────────────
 
-/// Resolve the repository that contains `cwd`.
+/// Resolve the repository that contains `cwd`. Errors: `NotARepo` outside a repository,
+/// `Precondition` inside a bare repository or a `.git` folder.
 pub fn repo_info(cwd: &Path) -> Result<RepoInfo> {
     let out = run_git(
         cwd,
@@ -517,6 +592,7 @@ pub fn status(root: &Path) -> Result<Status> {
     parse_status_v2(&out.stdout)
 }
 
+/// Names of the configured remotes (`git remote`).
 pub fn remotes(root: &Path) -> Result<Vec<String>> {
     let out = run_git_ok(root, &["remote"], None)?;
     Ok(out
@@ -556,6 +632,7 @@ pub fn upstream_remote(upstream: Option<&str>, branch: &str, remotes: &[String])
         .cloned()
 }
 
+/// Whether the fully qualified ref (for example `refs/heads/main`) exists locally.
 pub fn ref_exists(root: &Path, refname: &str) -> Result<bool> {
     let out = run_git(root, &["show-ref", "--verify", "--quiet", refname], None, &[])?;
     Ok(out.success())
@@ -613,31 +690,46 @@ pub fn remote_head_branch(root: &Path, remote: &str) -> Result<Option<String>> {
 
 // ───────────────────────────── base branch detection ─────────────────────────────
 
+/// Which rule produced the detected base branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaseSource {
+    /// `git.base_branch` from WORK's config, and it exists in this repository.
     Configured,
+    /// The remote's default branch (`refs/remotes/<remote>/HEAD`).
     RemoteHead,
+    /// Only `main` exists.
     Main,
+    /// Only `master` exists.
     Master,
 }
 
+/// Outcome of base-branch detection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BaseDetection {
+    /// A base branch was determined, and by which rule.
     Found { name: String, source: BaseSource },
     /// Both `main` and `master` exist and nothing else decides: never guess.
     Ambiguous,
+    /// No configured branch, no remote default, and neither `main` nor `master`.
     NotFound,
 }
 
+/// The inputs to `choose_base`, gathered separately so the decision itself stays pure.
 pub struct BaseFacts<'a> {
+    /// `git.base_branch` from the config, if set.
     pub configured: Option<&'a str>,
+    /// Whether that branch exists locally or on the remote.
     pub configured_exists: bool,
+    /// The remote's default branch name, if Git knows it.
     pub remote_head: Option<&'a str>,
+    /// Whether `main` exists locally or on the remote.
     pub main_exists: bool,
+    /// Whether `master` exists locally or on the remote.
     pub master_exists: bool,
 }
 
 /// Decision order: configured (if it exists) → remote HEAD → exactly one of main/master.
+/// Pure; both `main` and `master` existing yields `Ambiguous` rather than a guess.
 pub fn choose_base(f: &BaseFacts) -> BaseDetection {
     if let Some(c) = f.configured {
         if f.configured_exists {
@@ -692,7 +784,8 @@ pub fn detect_base(
     Ok((detection, configured_missing))
 }
 
-/// Turn a detection into a name or a clear stop.
+/// Turn a detection into a name or a clear stop: `Ambiguous` and `NotFound` become `Precondition`
+/// errors (exit code 3) that point at `work setup`.
 pub fn require_base(detection: BaseDetection) -> Result<String> {
     match detection {
         BaseDetection::Found { name, .. } => Ok(name),
@@ -708,6 +801,9 @@ pub fn require_base(detection: BaseDetection) -> Result<String> {
 // ───────────────────────────── branch names ─────────────────────────────
 
 /// Cheap checks that run before asking Git, so odd input never reaches a Git argument.
+/// Pure; returns a user-readable reason on rejection. This is a safety pre-filter (empty, leading
+/// `-`, whitespace or control characters, `@{`, `@`), not a full ref-name validator; see
+/// `check_ref_format_branch` for Git's own rules.
 pub fn precheck_branch_name(name: &str) -> std::result::Result<(), String> {
     if name.is_empty() {
         Err("the branch name is empty".to_string())
@@ -731,15 +827,19 @@ pub fn check_ref_format_branch(cwd: &Path, name: &str) -> Result<bool> {
     Ok(out.success())
 }
 
+/// Answer from `remote_branch_exists`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteBranchCheck {
+    /// The remote has the branch.
     Exists,
+    /// The remote answered and does not have the branch (`ls-remote` exit code 2).
     Missing,
     /// Could not be checked (offline, authentication needed, ...); carries Git's message.
     Unknown(String),
 }
 
 /// Ask the remote whether `refs/heads/<name>` exists. Never prompts for credentials.
+/// Touches the network (`git ls-remote`); a failure is reported as `Unknown`, not as an error.
 pub fn remote_branch_exists(root: &Path, remote: &str, name: &str) -> Result<RemoteBranchCheck> {
     let target = format!("refs/heads/{name}");
     let out = run_git(
@@ -868,6 +968,8 @@ impl Status {
     }
 }
 
+/// Create and switch to a new branch from the current `HEAD` (`git switch -c`). The name goes
+/// through `precheck_branch_name` first.
 pub fn switch_create(root: &Path, name: &str) -> Result<()> {
     precheck_branch_name(name).map_err(WorkError::Invalid)?;
     run_git_ok(root, &["switch", "-c", name], None)?;
@@ -984,13 +1086,17 @@ pub fn push(root: &Path, remote: &str, branch: &str, upstream: Option<&str>) -> 
     run_git_inherit(root, &refs)
 }
 
+/// The two commits compared after a push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushVerification {
+    /// Commit id of local `HEAD`.
     pub head: Option<String>,
+    /// Commit id of the remote-tracking ref for the pushed branch.
     pub remote: Option<String>,
 }
 
 impl PushVerification {
+    /// `true` only when both sides resolved and are the same commit.
     pub fn matches(&self) -> bool {
         self.head.is_some() && self.head == self.remote
     }
@@ -1004,11 +1110,13 @@ pub fn verify_push(root: &Path, remote: &str, branch: &str) -> Result<PushVerifi
     })
 }
 
+/// First seven characters of a commit id (or the whole string if shorter), for display.
 pub fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-/// `git fetch <remote>` with the terminal attached.
+/// `git fetch <remote>` with the terminal attached (touches the network; credential prompts work).
+/// Returns Git's exit code.
 pub fn fetch(root: &Path, remote: &str) -> Result<i32> {
     run_git_inherit(root, &["fetch", remote])
 }
@@ -1155,12 +1263,17 @@ mod change_tests {
 /// so the worker can verify the real Git state once Agy has exited.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebaseExpect {
+    /// The local branch that must still be checked out afterwards.
     pub branch: String,
+    /// Remote the branch is pushed to.
     pub push_remote: String,
     /// Branch name on the push remote (usually the same as `branch`).
     pub upstream_branch: String,
+    /// Remote that holds the base branch (differs from `push_remote` for fork pull requests).
     pub base_remote: String,
+    /// Branch the work was rebased onto.
     pub base_branch: String,
+    /// Commit id of `HEAD` before Agy ran (the value the pinned lease is based on).
     pub head_before: String,
 }
 
@@ -1238,10 +1351,13 @@ mod clone_tests {
 /// Read-only facts about the repository after `work rebase` ran. WORK trusts these, not what Agy said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebaseReport {
+    /// Current branch; `None` when `HEAD` is detached.
     pub branch: Option<String>,
+    /// Commit id of `HEAD`.
     pub head: Option<String>,
     /// `rebase`, `merge`, ... when one is still in progress.
     pub operation: Option<String>,
+    /// Staged, unstaged or unmerged changes exist (untracked files do not count).
     pub tracked_changes: bool,
     /// `None` = the base ref could not be found to compare against.
     pub on_top_of_base: Option<bool>,
@@ -1296,6 +1412,7 @@ pub fn rebase_report(root: &Path, expect: &RebaseExpect) -> Result<RebaseReport>
 }
 
 /// Everything that contradicts "the rebase was done and pushed". Empty = the state supports it.
+/// Pure. The worker uses this to turn an Agy "success" into a failure when Git disagrees.
 pub fn evaluate_report(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
     let mut problems = Vec::new();
     match &r.branch {
@@ -1324,7 +1441,7 @@ pub fn evaluate_report(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
     problems
 }
 
-/// The report as lines for the window and `status.json`.
+/// The report as lines for the window and `status.json`. Pure formatting.
 pub fn report_lines(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
     let base = format!("{}/{}", expect.base_remote, expect.base_branch);
     let target = format!("{}/{}", expect.push_remote, expect.upstream_branch);

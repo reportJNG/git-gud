@@ -6,6 +6,16 @@
 //! This module only collects the task and calls the shared runner (`services::agy_runner`). It never
 //! starts Agy, opens a terminal, touches sessions or the clipboard itself. The task is passed on
 //! byte-for-byte; the runner prepends the global pre-prompt.
+//!
+//! Flow: locate Agy (fails early, before the user types anything) → resolve the working directory
+//! → read the task → (interactive entry only) confirm → `agy_runner::run(` with `Origin::Agent`
+//! and no post-check → report. With the default terminal mode a separate window is launched and
+//! this command returns immediately with exit code 0; with `--terminal current` it waits and
+//! returns the runner's exit code (0 completed, 4 incomplete, 1 failed, 130 interrupted).
+//!
+//! Task sources, first match wins: `--prompt`, `--prompt-file` (UTF-8 only), piped standard input
+//! (when stdin is not a terminal), interactive multi-line entry. Covered by the unit tests below and
+//! `tests/runner.rs`. Design: `docs/plan/06-agent.md`.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -19,15 +29,21 @@ use crate::services::git;
 use crate::services::sessions::{Origin, SessionState};
 use crate::ui::{self, Prompter, StdinPrompter};
 
+/// Where the task text came from. Only [`PromptSource::Interactive`] asks "Send this to Agy?";
+/// the other sources were already an explicit choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptSource {
+    /// `--prompt`.
     Flag,
+    /// `--prompt-file`.
     File,
+    /// Piped standard input.
     Pipe,
+    /// Typed at the prompt (finished by a line containing only `.`).
     Interactive,
 }
 
-/// Handler for `work agent`.
+/// Handler for `work agent`: runs [`run`] in the current directory with the real stdin.
 pub fn main(args: AgentArgs, cfg: &Config) -> Result<u8> {
     let cwd = std::env::current_dir().map_err(io_err("reading the current directory"))?;
     let mut prompter = StdinPrompter;
@@ -36,6 +52,9 @@ pub fn main(args: AgentArgs, cfg: &Config) -> Result<u8> {
     run(&args, cfg, &cwd, &mut prompter, ui::stdin_is_tty(), &mut lock)
 }
 
+/// The `agent` workflow with injectable prompter, "is stdin a terminal" flag and stdin reader.
+/// Returns the exit code described in the module docs. The terminal mode defaults to
+/// `cfg.agy.terminal_mode`; the response is copied only if both the config and `--no-copy` allow it.
 pub fn run(
     args: &AgentArgs,
     cfg: &Config,

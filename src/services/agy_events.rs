@@ -5,44 +5,65 @@
 //! file handling here, so it is fully unit-testable. The formats come from Agy's documentation
 //! (docs/plan/13-agy-facts.md); unknown events and fields are ignored so new Agy versions keep
 //! working. **Exit code 0 alone never means success.**
+//!
+//! Entry points: `parse_line` (one stdout line to an `Event`), `looks_like_denial` (diagnostic
+//! lines), `evaluate` (`RunFacts` to an `Outcome`) and `final_text`. Used by `worker.rs`, which
+//! gathers the facts; `RunState` is mirrored by `sessions::SessionState`. The outcome never depends
+//! on Agy's friendly wording, only on the exit code, `result.status`, the refusal count and WORK's
+//! own interrupt flag. Design: `docs/plan/05-agy-runner.md`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The parts of a `step_update` event WORK uses to show progress.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StepInfo {
+    /// Agy's `step_index`.
     pub index: Option<i64>,
     /// `ACTIVE` or `DONE`.
     pub state: Option<String>,
     /// `agent_response`, `tool`, `user_input`, `checkpoint`, ...
     pub step_type: Option<String>,
+    /// Tool name, from `tool_name` or else `tool_info.name`.
     pub tool_name: Option<String>,
+    /// Newly streamed response text, if this update carries any.
     pub text_delta: Option<String>,
+    /// Error reported by a tool call, flattened to one line.
     pub tool_error: Option<String>,
 }
 
+/// The payload of Agy's final `result` event.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgyResult {
     /// `SUCCESS`, `ERROR`, `CANCELED`, `INTERRUPTED`, `INVALID`, `WAITING`, `RUNNING`.
     pub status: String,
+    /// The final response text, when Agy provides one.
     pub response: Option<String>,
+    /// Error text, flattened to one line.
     pub error: Option<String>,
 }
 
+/// One parsed line of Agy's stream-json stdout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    /// Session start. Seeing it means Agy accepted stream-json mode (`RunFacts::saw_init`).
     Init {
         conversation_id: Option<String>,
         cwd: Option<String>,
         permission_mode: Option<String>,
     },
+    /// Progress of one step (response text, tool call, ...).
     Step(StepInfo),
+    /// The final result of the run.
     Result(AgyResult),
+    /// Actions Agy refused because the user's own Agy permissions do not allow them, one
+    /// description per action. Each one counts as a denial.
     DeniedActions(Vec<String>),
     /// Valid JSON object of an event type WORK does not use.
     Other,
 }
 
+/// The string at `key`, if `value` is an object with a string there.
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
@@ -66,6 +87,8 @@ fn flatten_error(value: &Value) -> Option<String> {
     }
 }
 
+/// Describe each refused action as `action (display_name)`, falling back to the raw JSON so
+/// nothing refused is ever dropped. A non-array value becomes a single entry.
 fn denied_list(value: &Value) -> Vec<String> {
     let Some(items) = value.as_array() else {
         return vec![value.to_string()];
@@ -90,6 +113,8 @@ fn denied_list(value: &Value) -> Vec<String> {
 }
 
 /// Parse one stdout line. `None` means "not a JSON object" (blank, garbage, partial output).
+/// A line with a `denied_actions` key is always `DeniedActions`; an unrecognised `event` is
+/// `Other`, and missing fields become `None`, so newer Agy versions keep working.
 pub fn parse_line(line: &str) -> Option<Event> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -138,6 +163,8 @@ pub fn looks_like_denial(line: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
+/// Final state of a run. The worker maps it to a process exit code (`worker::exit_code_for`):
+/// completed 0, incomplete 4, failed 1, interrupted 130.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunState {
@@ -145,11 +172,14 @@ pub enum RunState {
     Completed,
     /// Agy finished, but reported refused actions: the work may be incomplete.
     Incomplete,
+    /// Non-zero exit, a non-success `result.status`, no result event, or killed by a signal.
     Failed,
+    /// Ctrl+C, a closed window, or Agy reporting `INTERRUPTED` / `CANCELED`.
     Interrupted,
 }
 
 impl RunState {
+    /// The lowercase name used in messages (`completed`, `incomplete`, `failed`, `interrupted`).
     pub fn as_str(self) -> &'static str {
         match self {
             RunState::Completed => "completed",
@@ -160,16 +190,25 @@ impl RunState {
     }
 }
 
+/// The structured facts `evaluate` decides from; the worker collects them while Agy runs.
 pub struct RunFacts<'a> {
+    /// Agy's exit code; `None` when it was terminated by a signal.
     pub exit_code: Option<i32>,
     /// WORK's own interrupt flag (Ctrl+C, terminal closed).
     pub interrupted: bool,
+    /// Whether an `init` event arrived; if not, failures mention that Agy may be too old for
+    /// stream-json mode.
     pub saw_init: bool,
+    /// The `result` event, if one arrived.
     pub result: Option<&'a AgyResult>,
+    /// Number of distinct refused actions the worker recorded (from `denied_actions` events, tool
+    /// errors and diagnostic lines; the worker caps the list).
     pub denials: usize,
+    /// Agy's diagnostics; only its last lines are used, as error detail.
     pub stderr: &'a str,
 }
 
+/// A run's final state and a one-line, user-readable reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub state: RunState,
@@ -183,6 +222,11 @@ pub fn tail_lines(text: &str, n: usize) -> String {
     lines[start..].join("\n")
 }
 
+/// Decide the final state of a run from facts only.
+///
+/// Order of precedence: interruption; exit 0 with `SUCCESS` (`Completed`, or `Incomplete` when any
+/// action was refused); exit 0 with another or missing status (`Failed`); a non-zero exit
+/// (`Failed`); no exit code (`Failed`, killed by a signal). Exit code 0 alone is never success.
 pub fn evaluate(f: &RunFacts) -> Outcome {
     let status = f.result.map(|r| r.status.to_uppercase());
     let outcome = |state, reason: String| Outcome { state, reason };

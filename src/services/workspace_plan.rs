@@ -5,20 +5,42 @@
 //! That allow-list also keeps Git's dangerous transports (`ext::`, `fd::`, `file://`, local paths)
 //! and plain `http://` out. Credentials inside a URL are rejected: Git's own credential helper and
 //! SSH keys are used instead.
+//!
+//! Accepted source shapes (the scheme is matched case-insensitively):
+//!
+//! ```text
+//! https://github.com/OWNER/REPO/tree/BRANCH   branch = everything after /tree/ (slashes kept)
+//! https://github.com/OWNER/REPO[.git]         branch asked for later; clone URL is normalised
+//! https://HOST/path/to/repo[.git]             any other host: plain clone URL, branch asked for
+//! ssh://[user@]HOST[:port]/path/to/repo.git   branch asked for
+//! user@HOST:path/to/repo.git                  scp-like; no port; branch asked for
+//! ```
+//!
+//! Callers: `commands::workspace` (interactive questions, preview, execution). It calls
+//! [`parse_source`], [`validate_segment`], [`destination_name`], [`duplicate_problems`],
+//! [`detect_conflicts`], [`build_exec_plan`] and [`clone_counts`]. The only file system access is
+//! read-only (`detect_conflicts`, `build_exec_plan` inspect paths); nothing is created or changed.
+//! Design: `docs/plan/07-workspace.md`.
 
 use percent_encoding::percent_decode_str;
 
 /// A parsed repository source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
+    /// URL handed to `git clone`. GitHub URLs are normalised to `https://github.com/OWNER/REPO.git`;
+    /// other `https://` hosts are lower-cased and have their query/fragment removed; `ssh://` and
+    /// scp-like sources are kept as typed (the `ssh://` path loses empty segments).
     pub clone_url: String,
     /// `None` = the URL did not name a branch; the user is asked.
     pub branch: Option<String>,
+    /// Repository name without a trailing `.git`; the first half of the destination folder name.
     pub repo_name: String,
 }
 
+/// Parser result: the error is a user-readable sentence that says what to do instead.
 type Parsed<T> = std::result::Result<T, String>;
 
+/// `Some(rest)` when `input` starts with `scheme` (ASCII case-insensitive), e.g. `HTTPS://`.
 fn strip_scheme<'a>(input: &'a str, scheme: &str) -> Option<&'a str> {
     input
         .get(..scheme.len())
@@ -26,6 +48,7 @@ fn strip_scheme<'a>(input: &'a str, scheme: &str) -> Option<&'a str> {
         .map(|_| &input[scheme.len()..])
 }
 
+/// Percent-decode one URL path segment; invalid UTF-8 or control characters (e.g. `%00`) are errors.
 fn decode_segment(segment: &str) -> Parsed<String> {
     let decoded = percent_decode_str(segment)
         .decode_utf8()
@@ -37,6 +60,8 @@ fn decode_segment(segment: &str) -> Parsed<String> {
     Ok(decoded)
 }
 
+/// SSH user name: ASCII letters, digits, `.`, `_`, `-`; never empty or starting with `-` (so it can
+/// not be read as an option such as `-oProxyCommand=…`).
 fn valid_user(user: &str) -> bool {
     !user.is_empty()
         && !user.starts_with('-')
@@ -46,6 +71,9 @@ fn valid_user(user: &str) -> bool {
 }
 
 /// A host name, optionally with `:port` (not for scp-like sources).
+///
+/// Host: ASCII letters, digits, `.`, `-`, `_`; must not start with `-` (option injection) or `.`.
+/// Port: 1-5 digits (the range is not checked; Git reports an unusable port itself).
 fn validate_host(host_and_port: &str, allow_port: bool) -> Parsed<()> {
     let (host, port) = match host_and_port.rsplit_once(':') {
         Some((h, p)) if allow_port => (h, Some(p)),
@@ -69,6 +97,7 @@ fn validate_host(host_and_port: &str, allow_port: bool) -> Parsed<()> {
     Ok(())
 }
 
+/// Split `host[:port]/path…` at the first `/` into `(authority, path)`; the path keeps its `/`.
 fn split_authority(rest: &str) -> (&str, &str) {
     match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
@@ -76,6 +105,8 @@ fn split_authority(rest: &str) -> (&str, &str) {
     }
 }
 
+/// Repository name from the last path segment: one trailing `.git` is removed; an empty or all-dots
+/// result is an error.
 fn repo_name_of(last_segment: &str) -> Parsed<String> {
     let name = last_segment.strip_suffix(".git").unwrap_or(last_segment);
     if name.is_empty() || name.chars().all(|c| c == '.') {
@@ -84,6 +115,8 @@ fn repo_name_of(last_segment: &str) -> Parsed<String> {
     Ok(name.to_string())
 }
 
+/// A GitHub owner or repository name: decoded, ASCII letters, digits, `.`, `_`, `-`, not all dots.
+/// `what` only appears in the error message.
 fn github_name(part: &str, what: &str) -> Parsed<String> {
     let decoded = decode_segment(part)?;
     let ok = !decoded.is_empty()
@@ -98,6 +131,9 @@ fn github_name(part: &str, what: &str) -> Parsed<String> {
     }
 }
 
+/// `github.com` URL segments (at least `OWNER`, `REPO`; the caller checks that). A third segment may
+/// only be `tree`, followed by the branch: every remaining segment is joined with `/`, so
+/// `feature/x-1` stays one branch. `pull`, `blob`, `commit`, … are rejected rather than guessed at.
 fn parse_github(segments: &[&str]) -> Parsed<Source> {
     let owner = github_name(segments[0], "owner")?;
     let repo_raw = decode_segment(segments[1])?;
@@ -133,6 +169,9 @@ fn parse_github(segments: &[&str]) -> Parsed<Source> {
     })
 }
 
+/// `rest` is everything after `https://`. Rejects credentials in the authority (`user:pass@`), drops
+/// `?query` and `#fragment`, and treats `github.com` / `www.github.com` specially (see
+/// [`parse_github`]). Any other host is a plain clone URL with no branch.
 fn parse_https(rest: &str) -> Parsed<Source> {
     let (authority, path_and_more) = split_authority(rest);
     if authority.contains('@') {
@@ -163,6 +202,8 @@ fn parse_https(rest: &str) -> Parsed<Source> {
     })
 }
 
+/// `rest` is everything after `ssh://`: `[user@]host[:port]/path`. A query or fragment is an error
+/// (Git would treat it as part of the path); the user part is validated, not treated as a secret.
 fn parse_ssh_url(rest: &str) -> Parsed<Source> {
     if rest.contains('?') || rest.contains('#') {
         return Err("remove the query or fragment from the ssh:// URL".to_string());
@@ -190,6 +231,9 @@ fn parse_ssh_url(rest: &str) -> Parsed<Source> {
     })
 }
 
+/// scp-like `user@host:path/to/repo.git`. The user is required (this is what keeps plain local paths
+/// such as `/home/me/repo` or `C:\work\repo` out) and no port is possible. The input is passed to
+/// Git unchanged.
 fn parse_scp_like(input: &str) -> Parsed<Source> {
     let unsupported = || {
         format!("{input:?} is not a supported repository URL; use https://…, ssh://… or user@host:owner/repo.git")
@@ -213,6 +257,10 @@ fn parse_scp_like(input: &str) -> Parsed<Source> {
 }
 
 /// Parse what the user typed for one repository/branch.
+///
+/// Surrounding whitespace is trimmed; whitespace or control characters inside are rejected. Anything
+/// that is not `https://`, `ssh://` or scp-like (`http://`, `git://`, `file://`, `ext::…`, local
+/// paths) is an error whose text names the supported forms.
 pub fn parse_source(input: &str) -> Parsed<Source> {
     let input = input.trim();
     if input.is_empty() {
@@ -252,17 +300,24 @@ pub const MAX_COUNT: usize = 50;
 /// More clones than this get an extra "large plan" line in the preview.
 pub const LARGE_PLAN: usize = 25;
 
+/// Device names Windows reserves (with or without an extension, any case); rejected on every OS.
 const WINDOWS_RESERVED: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
     "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// Characters that are never allowed in a folder name: path separators, drive colon, Windows
+/// wildcards/quotes/pipes and control characters.
 fn is_forbidden_char(c: char) -> bool {
     matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
 }
 
 /// A workspace or destination name must be one portable path segment. The same rules apply on every
 /// OS so a workspace folder can be synced or shared between Windows and Linux.
+///
+/// Rejected: empty, longer than 255 bytes, `.` and `..`, forbidden characters (see
+/// `is_forbidden_char`), leading/trailing spaces, a trailing dot, and Windows device names such as
+/// `CON` or `lpt1.txt` (but not `console`). The error text says which rule failed.
 pub fn validate_segment(name: &str) -> Parsed<()> {
     if name.is_empty() {
         return Err("the name is empty".to_string());
@@ -292,6 +347,8 @@ pub fn validate_segment(name: &str) -> Parsed<()> {
     Ok(())
 }
 
+/// Turn forbidden characters and whitespace into `-`, collapse runs of `-`, then trim `-` from both
+/// ends and trailing dots/spaces. May return an empty string (the caller supplies a fallback).
 fn sanitize_part(part: &str) -> String {
     let mut out = String::new();
     let mut last_dash = false;
@@ -311,6 +368,10 @@ fn sanitize_part(part: &str) -> String {
 }
 
 /// `<repo>--<branch>` with `/` and other unsafe characters turned into `-`.
+///
+/// This is the default folder name of a clone inside every workspace, for example
+/// `fantasy-api` + `feature/x` gives `fantasy-api--feature-x`. A part that sanitises to nothing
+/// becomes `repo` or `branch`. The user may still rename it (`finalize_destinations`).
 pub fn destination_name(repo_name: &str, branch: &str) -> String {
     let repo = sanitize_part(repo_name);
     let branch = sanitize_part(branch);
@@ -336,6 +397,7 @@ pub fn resolve_parent(input: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
 
 // ───────────────────────────── plan ─────────────────────────────
 
+/// One repository + branch to clone into every workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloneSpec {
     pub clone_url: String,
@@ -347,11 +409,15 @@ pub struct CloneSpec {
 /// What the user asked for: every clone goes into every workspace.
 #[derive(Debug, Clone)]
 pub struct Plan {
+    /// Absolute, normalised directory that will hold the workspace folders (may not exist yet).
     pub parent: PathBuf,
+    /// Workspace folder names, each a valid [`validate_segment`] name, unique ignoring case.
     pub workspaces: Vec<String>,
+    /// Clones made inside every workspace, so the total is `workspaces.len() * clones.len()`.
     pub clones: Vec<CloneSpec>,
 }
 
+/// Something that already exists on disk and that the user must agree to work around.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Conflict {
     /// The workspace directory already exists (it may be reused; nothing inside is touched).
@@ -360,22 +426,33 @@ pub enum Conflict {
     DestinationExists { workspace: String, dest: String },
 }
 
+/// One clone to make: destination `path` inside `workspace` for `Plan::clones[clone_index]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
+    /// Workspace folder name (not a path).
     pub workspace: String,
+    /// Index into `Plan::clones`; jobs with the same index are the same repository and branch.
     pub clone_index: usize,
+    /// Full destination folder: `<parent>/<workspace>/<dest_name>`.
     pub path: PathBuf,
 }
 
 /// The work that remains after conflicts were decided: directories to create and clones to make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecPlan {
+    /// Same as `Plan::parent`; created (with its own parents) by the executor if missing.
     pub parent: PathBuf,
+    /// Workspace directories that do not exist yet. Existing ones are reused, never recreated.
     pub create_dirs: Vec<PathBuf>,
+    /// Clones still to make, in workspace order; destinations that already exist are absent.
     pub jobs: Vec<Job>,
 }
 
 /// Problems that make the plan impossible, found before anything is touched.
+///
+/// Reported: workspace names equal ignoring case, the same clone URL (ignoring case) and branch
+/// listed twice, and destination folder names equal ignoring case (case-insensitive file systems
+/// would otherwise collide). An empty list means the plan is consistent.
 pub fn duplicate_problems(plan: &Plan) -> Vec<String> {
     let mut problems = Vec::new();
     let mut seen = HashSet::new();
@@ -397,6 +474,8 @@ pub fn duplicate_problems(plan: &Plan) -> Vec<String> {
     problems
 }
 
+/// `symlink_metadata` that maps "not found" to `None`. Symlinks are not followed, so a link is
+/// seen as a link and never mistaken for a directory.
 fn meta(path: &Path) -> Parsed<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(m) => Ok(Some(m)),
@@ -407,6 +486,10 @@ fn meta(path: &Path) -> Parsed<Option<fs::Metadata>> {
 
 /// Look at the file system and list everything that already exists. A path that exists but is
 /// not a plain directory (a file, a symlink) is a hard error: it is never reused or replaced.
+///
+/// A parent that does not exist is fine (it will be created). An existing workspace gives
+/// [`Conflict::WorkspaceExists`], plus one [`Conflict::DestinationExists`] per clone folder already
+/// inside it (whatever kind of entry it is). Read-only: nothing is created or modified.
 pub fn detect_conflicts(plan: &Plan) -> Parsed<Vec<Conflict>> {
     if let Some(m) = meta(&plan.parent)? {
         if !m.is_dir() {
@@ -438,6 +521,9 @@ pub fn detect_conflicts(plan: &Plan) -> Parsed<Vec<Conflict>> {
 
 /// Directories still to create and clones still to make. Destinations that already exist are left
 /// out (they are never touched); the caller has already agreed to skip them.
+///
+/// Every workspace that does not exist yet goes into `create_dirs` and gets all its clones; the
+/// parent itself is created by the executor, not listed here. Read-only.
 pub fn build_exec_plan(plan: &Plan) -> Parsed<ExecPlan> {
     let mut create_dirs = Vec::new();
     let mut jobs = Vec::new();
@@ -467,6 +553,10 @@ pub fn build_exec_plan(plan: &Plan) -> Parsed<ExecPlan> {
 }
 
 /// `(network clones, local copies)` for the preview. With reuse, each branch is fetched once.
+///
+/// With reuse the count of network clones is the number of distinct `clone_index` values among the
+/// jobs; the rest are local copies. Without reuse everything is a network clone. This is the
+/// planned split: the executor falls back to the network if a local copy fails.
 pub fn clone_counts(exec: &ExecPlan, reuse: bool) -> (usize, usize) {
     if !reuse {
         return (exec.jobs.len(), 0);
@@ -475,6 +565,7 @@ pub fn clone_counts(exec: &ExecPlan, reuse: bool) -> (usize, usize) {
     (distinct.len(), exec.jobs.len() - distinct.len())
 }
 
+/// Tests for names, counts, duplicates, conflict detection and the execution plan.
 #[cfg(test)]
 mod plan_tests {
     use super::*;
@@ -607,6 +698,7 @@ mod plan_tests {
     }
 }
 
+/// Tests for [`parse_source`]: accepted URL shapes, branch extraction and the rejection list.
 #[cfg(test)]
 mod source_tests {
     use super::*;
