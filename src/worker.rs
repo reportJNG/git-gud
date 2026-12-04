@@ -219,7 +219,15 @@ pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
         }
     }
 
-    let text = agy_events::final_text(data.result.as_ref(), &data.streamed);
+    let mut text = agy_events::final_text(data.result.as_ref(), &data.streamed);
+    let has_response = data
+        .result
+        .as_ref()
+        .and_then(|r| r.response.as_deref())
+        .is_some_and(|r| !r.trim().is_empty());
+    if !has_response && data.streamed_truncated {
+        text.push_str("\n[The response was longer than WORK keeps in memory; the end is missing. The full event log is stdout.log in the session folder.]");
+    }
     if data.streamed.is_empty() && !text.trim().is_empty() {
         tee.line("Response:");
         tee.line(&text);
@@ -366,23 +374,75 @@ enum Msg {
     Err(String),
 }
 
+/// Longest single output line that is kept (the rest of a longer line is dropped). Agy's events are
+/// one JSON object per line; a line this long is not a normal event, and an unbounded read could
+/// exhaust memory.
+const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// Streamed assistant text kept as a fallback when Agy sends no `result.response`.
+const MAX_STREAMED_BYTES: usize = 4 * 1024 * 1024;
+/// Agy diagnostics kept in memory for the outcome message (everything is still logged to disk).
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+/// Distinct refusal messages kept.
+const MAX_DENIALS: usize = 100;
+/// Longest piece of unexpected output echoed to the window.
+const MAX_ECHO_CHARS: usize = 500;
+
+/// Read one line without its newline, keeping at most `limit` bytes. Returns `None` at end of
+/// input; the flag says the line was longer than `limit` and the rest was discarded. A final line
+/// without a newline is returned like any other.
+fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Option<(Vec<u8>, bool)>> {
+    let mut line: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    let mut any = false;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            return Ok(if any { Some((line, truncated)) } else { None });
+        }
+        any = true;
+        let newline = available.iter().position(|&b| b == b'\n');
+        let chunk = match newline {
+            Some(i) => &available[..i],
+            None => available,
+        };
+        let consumed = chunk.len() + usize::from(newline.is_some());
+        let room = limit.saturating_sub(line.len());
+        if chunk.len() > room {
+            truncated = true;
+            line.extend_from_slice(&chunk[..room]);
+        } else {
+            line.extend_from_slice(chunk);
+        }
+        reader.consume(consumed);
+        if newline.is_some() {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(Some((line, truncated)));
+        }
+    }
+}
+
 fn spawn_reader<R: Read + Send + 'static>(reader: R, tx: Sender<Msg>, is_stderr: bool) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
-        let mut buf: Vec<u8> = Vec::new();
         loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buf)
-                        .trim_end_matches(['\n', '\r'])
-                        .to_string();
+            match read_bounded_line(&mut reader, MAX_LINE_BYTES) {
+                Ok(Some((bytes, truncated))) => {
+                    let mut line = String::from_utf8_lossy(&bytes).to_string();
+                    if truncated {
+                        line.push_str(" […line too long, the rest was dropped by WORK]");
+                    }
                     let msg = if is_stderr { Msg::Err(line) } else { Msg::Out(line) };
                     if tx.send(msg).is_err() {
                         break;
                     }
                 }
+                Ok(None) | Err(_) => break,
             }
         }
     })
@@ -396,6 +456,8 @@ struct RunData {
     result: Option<AgyResult>,
     denials: Vec<String>,
     streamed: String,
+    /// The streamed text hit `MAX_STREAMED_BYTES`; later text was shown but not kept.
+    streamed_truncated: bool,
     stderr_text: String,
     seen_tool_steps: HashSet<i64>,
     non_json_lines: usize,
@@ -405,8 +467,23 @@ struct RunData {
 
 impl RunData {
     fn push_denial(&mut self, text: String) {
-        if !self.denials.contains(&text) {
+        if self.denials.len() < MAX_DENIALS && !self.denials.contains(&text) {
             self.denials.push(text);
+        }
+    }
+
+    fn keep_streamed(&mut self, delta: &str) {
+        if self.streamed.len() + delta.len() <= MAX_STREAMED_BYTES {
+            self.streamed.push_str(delta);
+        } else {
+            self.streamed_truncated = true;
+        }
+    }
+
+    fn keep_stderr(&mut self, line: &str) {
+        if self.stderr_text.len() + line.len() < MAX_STDERR_BYTES {
+            self.stderr_text.push_str(line);
+            self.stderr_text.push('\n');
         }
     }
 }
@@ -457,7 +534,7 @@ fn handle_stdout(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs)
             let is_tool = step.step_type.as_deref() == Some("tool");
             if let Some(delta) = &step.text_delta {
                 if step.step_type.as_deref() == Some("agent_response") {
-                    data.streamed.push_str(delta);
+                    data.keep_streamed(delta);
                     tee.text(delta);
                 }
             }
@@ -489,7 +566,7 @@ fn handle_stdout(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs)
         None => {
             if !line.trim().is_empty() {
                 data.non_json_lines += 1;
-                tee.line(&format!("[agy output] {line}"));
+                tee.line(&format!("[agy output] {}", crate::ui::truncate_chars(line, MAX_ECHO_CHARS)));
             }
         }
     }
@@ -500,9 +577,8 @@ fn handle_stderr(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs)
     if line.trim().is_empty() {
         return;
     }
-    data.stderr_text.push_str(line);
-    data.stderr_text.push('\n');
-    tee.line(&format!("[agy stderr] {line}"));
+    data.keep_stderr(line);
+    tee.line(&format!("[agy stderr] {}", crate::ui::truncate_chars(line, MAX_ECHO_CHARS)));
     if agy_events::looks_like_denial(line) {
         data.push_denial(line.to_string());
     }
@@ -562,15 +638,18 @@ impl Tee {
     }
 
     fn text(&mut self, s: &str) {
-        if s.is_empty() {
+        // Everything shown comes from Agy, a model that read files and web pages. Escape sequences
+        // in it must never reach the terminal (they could retitle it, hide text, or worse).
+        let clean = clipboard::strip_ansi(s);
+        if clean.is_empty() {
             return;
         }
-        let _ = self.out.write_all(s.as_bytes());
+        let _ = self.out.write_all(clean.as_bytes());
         let _ = self.out.flush();
         if let Some(log) = self.log.as_mut() {
-            let _ = log.write_all(s.as_bytes());
+            let _ = log.write_all(clean.as_bytes());
         }
-        self.mid_line = !s.ends_with('\n');
+        self.mid_line = !clean.ends_with('\n');
     }
 
     fn line(&mut self, s: &str) {
@@ -594,9 +673,29 @@ impl Tee {
 }
 
 #[cfg(windows)]
+mod win_console {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleOutputCP(code_page: u32) -> i32;
+    }
+
+    /// Make this console interpret the bytes WORK writes as UTF-8. Without it a console that still
+    /// uses an OEM code page shows `✓` and accented letters as garbage, because the worker writes
+    /// straight to the console device.
+    pub fn use_utf8_output() {
+        // SAFETY: a plain Win32 call with a constant argument. It changes only the code page of the
+        // console attached to this process, which is the worker's own window.
+        unsafe {
+            SetConsoleOutputCP(65_001);
+        }
+    }
+}
+
+#[cfg(windows)]
 fn console_out(window: bool) -> Box<dyn Write> {
     // The window was started with null standard handles; talk to its console directly.
     if window {
+        win_console::use_utf8_output();
         if let Ok(f) = OpenOptions::new().write(true).open("CONOUT$") {
             return Box::new(f);
         }
@@ -687,6 +786,65 @@ mod tests {
             wait_for_enter: false,
             post_check: None,
         }
+    }
+
+    #[test]
+    fn bounded_lines_split_on_newlines_and_strip_crlf() {
+        let mut r = std::io::Cursor::new(b"one\r\ntwo\n\nlast without newline".to_vec());
+        let mut lines = Vec::new();
+        while let Some((bytes, truncated)) = read_bounded_line(&mut r, 100).unwrap() {
+            assert!(!truncated);
+            lines.push(String::from_utf8(bytes).unwrap());
+        }
+        assert_eq!(lines, ["one", "two", "", "last without newline"]);
+    }
+
+    #[test]
+    fn an_overlong_line_is_cut_and_the_next_line_is_still_read() {
+        let mut data = vec![b'x'; 50];
+        data.push(b'\n');
+        data.extend_from_slice(b"next\n");
+        // a tiny buffer forces the long line to arrive in several chunks
+        let mut r = BufReader::with_capacity(8, std::io::Cursor::new(data));
+        let (first, truncated) = read_bounded_line(&mut r, 10).unwrap().unwrap();
+        assert_eq!(first.len(), 10);
+        assert!(truncated);
+        let (second, truncated) = read_bounded_line(&mut r, 10).unwrap().unwrap();
+        assert_eq!(second, b"next");
+        assert!(!truncated);
+        assert!(read_bounded_line(&mut r, 10).unwrap().is_none());
+    }
+
+    #[test]
+    fn streamed_text_and_diagnostics_are_capped() {
+        let mut data = RunData::default();
+        data.keep_streamed(&"a".repeat(MAX_STREAMED_BYTES));
+        assert!(!data.streamed_truncated);
+        data.keep_streamed("one more");
+        assert!(data.streamed_truncated);
+        assert_eq!(data.streamed.len(), MAX_STREAMED_BYTES);
+
+        for i in 0..100_000 {
+            data.keep_stderr(&format!("diagnostic line {i}"));
+        }
+        assert!(data.stderr_text.len() <= MAX_STDERR_BYTES);
+
+        for i in 0..(MAX_DENIALS + 50) {
+            data.push_denial(format!("refusal {i}"));
+        }
+        assert_eq!(data.denials.len(), MAX_DENIALS);
+    }
+
+    #[test]
+    fn escape_sequences_from_agy_never_reach_the_terminal_or_the_log() {
+        let buf = SharedBuf::default();
+        let mut tee = Tee::with_writer(Box::new(buf.clone()));
+        tee.text("safe \u{1b}]0;hijacked title\u{7}text \u{1b}[31mred\u{1b}[0m\n");
+        tee.line("tool \u{1b}[2Jerror");
+        let shown = buf.text();
+        assert!(!shown.contains('\u{1b}'), "{shown:?}");
+        assert!(shown.contains("safe text red"));
+        assert!(shown.contains("tool error"));
     }
 
     #[test]
