@@ -197,6 +197,11 @@ pub fn run(args: &ShipArgs, cfg: &Config, cwd: &Path, prompter: &mut dyn Prompte
     }
     if let Err(e) = git::commit(root, &message) {
         ui::info("Nothing was pushed. Your changes are still staged.");
+        if let Some(nb) = &new_branch {
+            ui::info(&format!(
+                "You are now on the new branch {nb} (created from {branch}); switch back with `git switch {branch}` if you want to."
+            ));
+        }
         return Err(e);
     }
     let head = git::rev_parse_opt(root, "HEAD")?.unwrap_or_default();

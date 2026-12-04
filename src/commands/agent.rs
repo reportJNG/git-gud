@@ -81,7 +81,7 @@ pub fn run(
         RunHandle::Launched { session_id, dir } => {
             ui::ok(&format!("Agy started in a new window (session {session_id})"));
             if copy {
-                ui::info("The response is copied to your clipboard when Agy finishes.");
+                ui::info("When Agy finishes, WORK tries to copy the response to your clipboard and tells you in that window whether it worked.");
             }
             ui::info(&format!("Session folder: {}", dir.display()));
             Ok(0)
