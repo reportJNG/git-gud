@@ -221,9 +221,27 @@ impl Status {
     }
 }
 
+fn non_utf8_path_error() -> WorkError {
+    WorkError::Precondition(
+        "Git reported a file name that is not valid UTF-8. WORK cannot pass such a name back to Git safely and will not guess; rename that file or use plain git for this repository."
+            .to_string(),
+    )
+}
+
+/// NUL-separated names from `-z` output, kept exact (never lossily converted).
+pub fn parse_nul_names(bytes: &[u8]) -> Result<Vec<String>> {
+    let text = std::str::from_utf8(bytes).map_err(|_| non_utf8_path_error())?;
+    Ok(text
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// Parse `git status --porcelain=v2 --branch -z` output.
 pub fn parse_status_v2(bytes: &[u8]) -> Result<Status> {
-    let text = String::from_utf8_lossy(bytes);
+    // Paths must stay exact: a lossy conversion would make WORK stage or compare a different name.
+    let text = std::str::from_utf8(bytes).map_err(|_| non_utf8_path_error())?;
     let records: Vec<&str> = text.split('\0').filter(|r| !r.is_empty()).collect();
     let mut oid: Option<String> = None;
     let mut head: Option<Head> = None;
@@ -456,8 +474,15 @@ pub fn repo_info(cwd: &Path) -> Result<RepoInfo> {
         &[],
     )?;
     if !out.success() {
-        if out.stderr.to_lowercase().contains("not a git repository") {
+        let lower = out.stderr.to_lowercase();
+        if lower.contains("not a git repository") {
             return Err(WorkError::NotARepo);
+        }
+        if lower.contains("must be run in a work tree") {
+            return Err(WorkError::Precondition(
+                "this is a bare repository or the inside of a .git folder (there is no working tree); run WORK inside a normal checkout"
+                    .to_string(),
+            ));
         }
         return Err(WorkError::Git {
             cmd: "rev-parse --show-toplevel".to_string(),
@@ -517,6 +542,18 @@ pub fn choose_remote(configured: &str, remotes: &[String]) -> Result<String> {
         "the configured remote {configured:?} does not exist and there are several remotes ({}); run `work setup` to choose one",
         remotes.join(", ")
     )))
+}
+
+/// The remote a branch already pushes to: its upstream is `<remote>/<same branch name>` on a remote
+/// that exists. `ship` uses it so a branch tracking, say, a fork remote keeps going there instead of
+/// silently switching to the configured default remote. (Remote names may contain `/`, so the
+/// comparison is made against the whole upstream string.)
+pub fn upstream_remote(upstream: Option<&str>, branch: &str, remotes: &[String]) -> Option<String> {
+    let upstream = upstream?;
+    remotes
+        .iter()
+        .find(|remote| upstream == format!("{remote}/{branch}"))
+        .cloned()
 }
 
 pub fn ref_exists(root: &Path, refname: &str) -> Result<bool> {
@@ -869,11 +906,7 @@ pub fn staged_names(root: &Path) -> Result<Vec<String>> {
         &["diff", "--cached", "--name-only", "--no-renames", "-z"],
         None,
     )?;
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect())
+    parse_nul_names(&out.stdout)
 }
 
 /// Staged paths that were not part of the previewed change set (sorted, de-duplicated).
@@ -1067,6 +1100,27 @@ mod change_tests {
         );
         // but the expected staged set still knows both sides of the rename
         assert!(st.change_paths().contains(&"renamed_old.rs".to_string()));
+    }
+
+    #[test]
+    fn a_branch_keeps_pushing_to_the_remote_it_already_tracks() {
+        let remotes = vec!["origin".to_string(), "fork".to_string(), "team/mirror".to_string()];
+        assert_eq!(upstream_remote(Some("fork/feat"), "feat", &remotes).as_deref(), Some("fork"));
+        assert_eq!(upstream_remote(Some("team/mirror/feat"), "feat", &remotes).as_deref(), Some("team/mirror"));
+        // tracking a different branch name (for example the base) does not count
+        assert_eq!(upstream_remote(Some("origin/main"), "feat", &remotes), None);
+        assert_eq!(upstream_remote(Some("gone/feat"), "feat", &remotes), None);
+        assert_eq!(upstream_remote(None, "feat", &remotes), None);
+    }
+
+    #[test]
+    fn file_names_that_are_not_utf8_are_refused_not_mangled() {
+        assert_eq!(parse_nul_names(b"a.txt\0b c.txt\0").unwrap(), ["a.txt", "b c.txt"]);
+        assert!(matches!(parse_nul_names(b"ok.txt\0bad\xff.txt\0"), Err(WorkError::Precondition(_))));
+
+        let mut status = b"# branch.oid abc\0# branch.head main\0".to_vec();
+        status.extend_from_slice(b"? bad\xff.txt\0");
+        assert!(matches!(parse_status_v2(&status), Err(WorkError::Precondition(_))));
     }
 
     #[test]

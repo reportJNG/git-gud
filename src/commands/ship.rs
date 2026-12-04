@@ -58,7 +58,12 @@ pub fn run(args: &ShipArgs, cfg: &Config, cwd: &Path, prompter: &mut dyn Prompte
         ));
     }
     let remotes = git::remotes(root)?;
-    let remote = git::choose_remote(&cfg.git.default_remote, &remotes)?;
+    // A branch that already tracks `<remote>/<same name>` keeps pushing there (for example a fork);
+    // otherwise the configured or only remote is used.
+    let remote = match git::upstream_remote(st.upstream.as_deref(), &branch, &remotes) {
+        Some(tracked) => tracked,
+        None => git::choose_remote(&cfg.git.default_remote, &remotes)?,
+    };
 
     let repo_name = root
         .file_name()
@@ -98,6 +103,11 @@ pub fn run(args: &ShipArgs, cfg: &Config, cwd: &Path, prompter: &mut dyn Prompte
         _ => None,
     };
     let on_base = is_base_branch(&branch, cfg.git.base_branch.as_deref(), detected);
+    if !on_base && args.branch.is_some() {
+        ui::warn(&format!(
+            "--branch is ignored: you are already on the feature branch {branch}, which is kept."
+        ));
+    }
 
     // ── preview ────────────────────────────────────────────────────────────
     print_changes(&st);
@@ -187,6 +197,11 @@ pub fn run(args: &ShipArgs, cfg: &Config, cwd: &Path, prompter: &mut dyn Prompte
     }
     if let Err(e) = git::commit(root, &message) {
         ui::info("Nothing was pushed. Your changes are still staged.");
+        if let Some(nb) = &new_branch {
+            ui::info(&format!(
+                "You are now on the new branch {nb} (created from {branch}); switch back with `git switch {branch}` if you want to."
+            ));
+        }
         return Err(e);
     }
     let head = git::rev_parse_opt(root, "HEAD")?.unwrap_or_default();

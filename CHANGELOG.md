@@ -20,6 +20,18 @@ All notable changes to WORK CLI are recorded here. The format follows [Keep a Ch
 - Tag-triggered release workflow that builds Windows and Linux binaries and creates a **draft** GitHub Release (never published automatically).
 - Planning and design documents in `docs/plan/`; the original Python specification is kept as a historical document.
 
+### Fixed in the static review (2026-12-04, not executed — see [`docs/plan/17-static-review.md`](docs/plan/17-static-review.md))
+
+- `work rebase` now refuses a branch that is behind or diverged from its remote branch, because the pinned `--force-with-lease` push would otherwise silently drop the remote's newer commits.
+- Windows worker window writes UTF-8 correctly (console code page set to 65001).
+- Windows installer edits the user PATH in the registry without expanding or reordering existing entries.
+- Both installers refuse to overwrite or remove a `work` file that does not look like WORK CLI (override with `-Force` / `--force`), and download over HTTPS only.
+- Release workflow actions are pinned to full commit SHAs.
+- Agy output handling: bounded line, text and diagnostic buffers; terminal escape sequences stripped from everything shown or logged; session folders and files are owner-only on Unix.
+- `work ship` keeps pushing to the remote a branch already tracks, warns when `--branch` is ignored, and refuses non-UTF-8 file names instead of mangling them.
+- Task markers use a nonce that cannot occur in the task; the start-up handshake waits 25 s and no longer implies failure while a slow window may still open.
+- Source-level consistency tests for release asset names, the draft-only workflow, the four-module rule and the shared runner.
+
 ### Known limitations
 
 - Not compiled, tested or run (see above). `Cargo.lock` is not committed; the owner generates it with `cargo generate-lockfile`.

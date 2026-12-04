@@ -87,6 +87,20 @@ pub fn absolute_normalized(path: &Path, cwd: &Path) -> PathBuf {
     out
 }
 
+/// Make a directory WORK created readable by its owner only (Unix; a no-op elsewhere). Errors are
+/// ignored: the directory is still usable, just with the platform's default permissions.
+pub fn make_private_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 /// Write `bytes` to `path` atomically: temp file in the same directory, flushed to disk, then
 /// renamed over the target. A reader sees either the old or the new content, never a mix.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -107,10 +121,16 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = parent.join(format!(".{name}.tmp-{}-{nanos}", std::process::id()));
 
     let written = (|| -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // Config and session files may hold prompts and other private text: owner-only on Unix
+        // (Windows files inherit the owner-only ACL of the user profile folders WORK writes to).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())

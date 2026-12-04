@@ -191,8 +191,12 @@ pub fn is_valid_id(id: &str) -> bool {
 
 /// Create a new, empty session directory. An existing directory is never reused.
 pub fn create(sessions_dir: &Path) -> Result<Session> {
+    let existed = sessions_dir.is_dir();
     fs::create_dir_all(sessions_dir)
         .map_err(io_err(format!("creating {}", sessions_dir.display())))?;
+    if !existed {
+        paths::make_private_dir(sessions_dir);
+    }
     let stamp = id_stamp(unix_now());
     let mut seed: u64 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -206,7 +210,10 @@ pub fn create(sessions_dir: &Path) -> Result<Session> {
         let id = format!("{stamp}-{:04x}", (seed >> 33) as u16);
         let dir = sessions_dir.join(&id);
         match fs::create_dir(&dir) {
-            Ok(()) => return Ok(Session { id, dir }),
+            Ok(()) => {
+                paths::make_private_dir(&dir);
+                return Ok(Session { id, dir });
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(io_err(format!("creating {}", dir.display()))(e)),
         }
@@ -349,6 +356,20 @@ mod tests {
         assert_eq!(open(tmp.path(), &a.id).unwrap().dir, a.dir);
         assert!(open(tmp.path(), "..").is_err());
         assert!(open(tmp.path(), "20000101T000000Z-abcd").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_folders_and_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("sessions");
+        let s = create(&root).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&s.dir), 0o700);
+        write_status(&s, &Status::default()).unwrap();
+        assert_eq!(mode(&s.status_path()), 0o600);
     }
 
     #[test]

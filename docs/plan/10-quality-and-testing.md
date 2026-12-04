@@ -64,7 +64,7 @@ cargo build --release && ls -lh target/release/work*      # size check vs 01 §5
 hyperfine 'work --version'                                 # startup check vs 01 §5 (optional)
 ```
 
-The only `unsafe` block in the code base is the Linux `prctl(PR_SET_PDEATHSIG)` call in `services/agy_runner.rs`, which carries a `// SAFETY:` comment. There is no Windows `unsafe` code (no Job Object; see 15 F16).
+There are exactly two `unsafe` blocks in the code base, each with a `// SAFETY:` comment: the Linux `prctl(PR_SET_PDEATHSIG)` call in `services/agy_runner.rs`, and the Windows `SetConsoleOutputCP(65001)` call in `worker.rs` (a hand-declared `kernel32` function, so no Windows-API crate is needed). There is no Job Object (see 15 F16).
 
 ## 6. Review checklist for every PR/commit
 

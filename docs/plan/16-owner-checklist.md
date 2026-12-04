@@ -58,6 +58,19 @@ Notes for the first run:
 2. Pin the three first-party actions in `.github/workflows/release.yml` to commit SHAs.
 3. `git tag v0.1.0 && git push origin v0.1.0`; review the **draft** release; download and try both binaries; then click **Publish**.
 
+## C2. Added by the 2026-12-04 static review (all pending)
+
+| ID | Check |
+|---|---|
+| X-1 | Windows, Windows Terminal **and** a legacy console window: run `work agent`; the ✓ ! ✗ › symbols and accented letters render correctly in the Agy window (checks the UTF-8 console fix). |
+| X-2 | Windows: put a `%USERPROFILE%\bin`-style entry in your user PATH first (Settings → Environment Variables). Run `install.ps1`; confirm the entry is still `%USERPROFILE%\bin` (not expanded) and `work` is added once; run it again (no duplicate); run `-Uninstall` (only the WORK entry goes). |
+| X-3 | Both installers: put an unrelated file called `work` / `work.exe` in the target folder; the installer refuses; `-Force` / `--force` replaces it and leaves `work.old`. |
+| X-4 | `work rebase` on a scratch PR branch after a second clone pushed a commit to it: WORK refuses with the "behind or has diverged" message, and the collaborator's commit is still the remote tip. |
+| X-5 | `work ship` on a branch that tracks a second remote (a fork): the push goes to that remote, not to `origin`. |
+| X-6 | Linux: after a `work agent` run, `ls -ld ~/.cache/work-cli/sessions ~/.cache/work-cli/sessions/*` shows mode `drwx------`. |
+| X-7 | Have Agy print text containing a terminal escape (for example ask it to echo `printf '\e]0;x\a'` output): the window title must not change and no raw `^[` appears. |
+| X-8 | The release workflow, run by pushing a tag **only when you decide to publish**: the three pinned actions resolve (an invalid SHA fails the run immediately), and the result is a **draft** release. |
+
 ## E. Evidence log
 
 _Add dated lines here as checks pass or fail._

@@ -81,6 +81,10 @@ Owner-only environment checks are **pending** (16 §A); source work does not wai
 
 ---
 
+## Static review pass (2026-12-04)
+
+After all steps above were ticked, a read-only review corrected the issues recorded in [17](17-static-review.md) (one data-loss risk in rebase, a Windows console encoding defect, a Windows PATH defect, and a set of hardening items), added `tests/consistency.rs`, pinned the release workflow's actions, and rewrote the README. These were committed as separate fixes on the same branch. Nothing was executed; the checks in [16](16-owner-checklist.md) (including section C2) are still the owner's.
+
 ## Definition of done: "code-complete, owner-unverified"
 
 All steps above `[x]`; four real command modules; one shared runner; stream-json only; pre-prompt always prepended; no stubs left; every owner check in 16 listed as pending. **Not** "builds", "tested" or "verified" until the owner records evidence in 16.
