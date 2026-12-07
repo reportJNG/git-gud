@@ -91,8 +91,12 @@ fn result(status: &str, response: Option<&str>, error: Option<&str>) {
 /// The text between the `=====BEGIN-WORK-TASK-…` and `=====END-WORK-TASK-…` marker lines.
 fn extract_task(content: &str) -> Option<String> {
     let lines: Vec<&str> = content.split('\n').collect();
-    let begin = lines.iter().position(|l| l.starts_with("=====BEGIN-WORK-TASK-"))?;
-    let end = lines.iter().rposition(|l| l.starts_with("=====END-WORK-TASK-"))?;
+    let begin = lines
+        .iter()
+        .position(|l| l.starts_with("=====BEGIN-WORK-TASK-"))?;
+    let end = lines
+        .iter()
+        .rposition(|l| l.starts_with("=====END-WORK-TASK-"))?;
     if end <= begin {
         return None;
     }
@@ -108,7 +112,10 @@ fn git_ok(args: &[&str]) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
+        Err(format!(
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
 }
 
@@ -182,7 +189,10 @@ fn main() {
         eprintln!("fake agy: expected a user event");
         std::process::exit(65);
     }
-    let content = event["message"]["content"].as_str().unwrap_or("").to_string();
+    let content = event["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     let pre_prompt_first = content.starts_with(PRE_PROMPT_START);
     let task = extract_task(&content).unwrap_or_default();
     let scenario = if task.starts_with(REBASE_TASK_START) {

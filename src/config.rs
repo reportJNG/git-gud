@@ -362,8 +362,16 @@ mod tests {
     fn agy_path_must_be_absolute_and_named_agy() {
         assert!(!is_agy_file_name("claude"));
         assert!(is_agy_file_name("AGY.EXE"));
-        let abs = if cfg!(windows) { "C:\\tools\\agy.exe" } else { "/usr/bin/agy" };
-        let wrong = if cfg!(windows) { "C:\\tools\\codex.exe" } else { "/usr/bin/codex" };
+        let abs = if cfg!(windows) {
+            "C:\\tools\\agy.exe"
+        } else {
+            "/usr/bin/agy"
+        };
+        let wrong = if cfg!(windows) {
+            "C:\\tools\\codex.exe"
+        } else {
+            "/usr/bin/codex"
+        };
         assert!(validate_agy_path(abs).is_ok());
         assert!(validate_agy_path(wrong).is_err());
         assert!(validate_agy_path("agy").is_err());

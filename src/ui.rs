@@ -243,7 +243,10 @@ mod tests {
     #[test]
     fn multiline_stops_at_dot_and_keeps_inner_newlines() {
         let mut r = Cursor::new("first\r\nsecond\n\nfourth\n.\nignored\n");
-        assert_eq!(collect_multiline(&mut r).unwrap(), "first\nsecond\n\nfourth");
+        assert_eq!(
+            collect_multiline(&mut r).unwrap(),
+            "first\nsecond\n\nfourth"
+        );
     }
 
     #[test]

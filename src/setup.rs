@@ -111,10 +111,8 @@ pub fn run(
         )?;
     }
 
-    cfg.agy.copy_output = prompter.confirm(
-        "Copy Agy's response to the clipboard?",
-        cfg.agy.copy_output,
-    )?;
+    cfg.agy.copy_output =
+        prompter.confirm("Copy Agy's response to the clipboard?", cfg.agy.copy_output)?;
 
     cfg.git.default_remote = ask_until(
         prompter,
@@ -131,9 +129,7 @@ pub fn run(
         prompter,
         "Default base branch (empty = auto-detect)",
         &cfg.git.base_branch,
-        &|s| {
-            config::validate_ref_like("git.base_branch", s).map_err(|e| e.to_string())
-        },
+        &|s| config::validate_ref_like("git.base_branch", s).map_err(|e| e.to_string()),
     )?;
 
     cfg.workspace.base_directory = ask_optional(
@@ -263,7 +259,10 @@ mod tests {
         }
         answers.extend(["n", "upstream", "develop", "~/ws", "5"]);
         let mut p = ScriptedPrompter::new(answers);
-        assert_eq!(run(&args(false, false), &path, &mut p, some_agy()).unwrap(), 0);
+        assert_eq!(
+            run(&args(false, false), &path, &mut p, some_agy()).unwrap(),
+            0
+        );
 
         let cfg = config::load_from(&path).unwrap();
         assert_eq!(cfg.agy.terminal_mode, TerminalMode::Current);
@@ -317,7 +316,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let mut p = ScriptedPrompter::new(Vec::<String>::new());
-        assert_eq!(run(&args(true, false), &path, &mut p, some_agy()).unwrap(), 0);
+        assert_eq!(
+            run(&args(true, false), &path, &mut p, some_agy()).unwrap(),
+            0
+        );
         assert!(!path.exists());
     }
 }

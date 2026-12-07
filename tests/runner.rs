@@ -101,7 +101,10 @@ fn run_task(task: &str) -> Outcome {
     .expect("the runner starts");
     match handle {
         RunHandle::Finished {
-            state, exit_code, dir, ..
+            state,
+            exit_code,
+            dir,
+            ..
         } => Outcome {
             state,
             exit_code,
@@ -127,7 +130,10 @@ fn a_successful_run_is_completed_and_the_pre_prompt_came_first() {
     assert_eq!(out.state, SessionState::Completed);
     assert_eq!(out.exit_code, 0);
     // the fake also verified the exact argv (it exits 64 otherwise) and reports the pre-prompt
-    assert_eq!(read(&out.dir, "response.txt"), "fake response (pre-prompt first: true)");
+    assert_eq!(
+        read(&out.dir, "response.txt"),
+        "fake response (pre-prompt first: true)"
+    );
     assert!(read(&out.dir, "stdout.log").contains("\"event\":\"result\""));
     let status = status_json(&out.dir);
     assert_eq!(status["state"], "completed");
@@ -163,7 +169,10 @@ fn an_error_result_fails_the_run() {
     let out = run_task("error");
     assert_eq!(out.state, SessionState::Failed);
     assert_eq!(out.exit_code, 1);
-    assert!(status_json(&out.dir)["message"].as_str().unwrap().contains("boom"));
+    assert!(status_json(&out.dir)["message"]
+        .as_str()
+        .unwrap()
+        .contains("boom"));
 }
 
 #[test]
@@ -180,7 +189,10 @@ fn exit_zero_without_a_result_event_is_a_failure() {
 fn an_old_agy_that_rejects_the_flags_fails_without_any_fallback() {
     let out = run_task("early");
     assert_eq!(out.state, SessionState::Failed);
-    let message = status_json(&out.dir)["message"].as_str().unwrap().to_string();
+    let message = status_json(&out.dir)["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(message.contains("unknown flag"), "{message}");
     assert!(message.contains("agy update"), "{message}");
     assert!(message.contains("does not fall back"), "{message}");
@@ -197,7 +209,10 @@ fn a_flood_of_events_does_not_deadlock_and_is_fully_logged() {
 #[test]
 fn a_missing_agy_is_reported_before_any_session_is_created() {
     let mut cfg = config();
-    let missing = env().work_dir.join("nowhere").join(format!("agy{}", std::env::consts::EXE_SUFFIX));
+    let missing = env()
+        .work_dir
+        .join("nowhere")
+        .join(format!("agy{}", std::env::consts::EXE_SUFFIX));
     cfg.agy.executable = Some(missing.to_string_lossy().to_string());
     let mut prompter = ScriptedPrompter::new(Vec::<String>::new());
     let err = agy_runner::run(

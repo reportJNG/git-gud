@@ -104,7 +104,10 @@ fn repo() -> Repo {
     git(&work, &["init", "-b", "main"]);
     git(&work, &["config", "user.name", "Test"]);
     git(&work, &["config", "user.email", "test@example.com"]);
-    git(&work, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(
+        &work,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
     fs::write(work.join("README.md"), "hello\n").unwrap();
     git(&work, &["add", "."]);
     git(&work, &["commit", "-m", "init"]);
@@ -122,7 +125,11 @@ fn repo() -> Repo {
     git(&work, &["commit", "-m", "advance main"]);
     git(&work, &["push", "origin", "main"]);
     git(&work, &["switch", "feature-x"]);
-    Repo { _tmp: tmp, remote, work }
+    Repo {
+        _tmp: tmp,
+        remote,
+        work,
+    }
 }
 
 /// `RebaseArgs` for `--terminal current --no-copy`, with optional `--base` and `--yes`.
@@ -159,9 +166,19 @@ fn a_real_rebase_and_pinned_push_is_verified_and_reported_completed() {
 
     let after = git(&repo.work, &["rev-parse", "HEAD"]);
     assert_ne!(before, after, "the branch was rebased (new commit ids)");
-    git(&repo.work, &["merge-base", "--is-ancestor", "origin/main", "HEAD"]);
-    assert_eq!(git(&repo.remote, &["rev-parse", "feature-x"]), after, "the pull request branch was updated");
-    assert!(repo.work.join("main-change.txt").is_file(), "the base's change is part of the branch now");
+    git(
+        &repo.work,
+        &["merge-base", "--is-ancestor", "origin/main", "HEAD"],
+    );
+    assert_eq!(
+        git(&repo.remote, &["rev-parse", "feature-x"]),
+        after,
+        "the pull request branch was updated"
+    );
+    assert!(
+        repo.work.join("main-change.txt").is_file(),
+        "the base's change is part of the branch now"
+    );
     assert!(repo.work.join("feature.txt").is_file());
 }
 
@@ -173,7 +190,10 @@ fn a_success_that_the_repository_contradicts_is_reported_as_failed() {
     let before = git(&repo.work, &["rev-parse", "HEAD"]);
 
     let code = run(&repo, &args(Some("main"), true)).unwrap();
-    assert_eq!(code, 1, "Agy said SUCCESS but nothing was rebased: not a success");
+    assert_eq!(
+        code, 1,
+        "Agy said SUCCESS but nothing was rebased: not a success"
+    );
     assert_eq!(git(&repo.work, &["rev-parse", "HEAD"]), before);
 }
 
@@ -192,7 +212,10 @@ fn a_branch_behind_its_upstream_is_refused_so_a_collaborators_commits_survive() 
     let repo = repo();
     // a collaborator pushes a new commit to feature-x from another clone
     let parent = repo.work.parent().unwrap().to_path_buf();
-    git(&parent, &["clone", repo.remote.to_str().unwrap(), "collaborator"]);
+    git(
+        &parent,
+        &["clone", repo.remote.to_str().unwrap(), "collaborator"],
+    );
     let other = parent.join("collaborator");
     git(&other, &["config", "user.name", "Collaborator"]);
     git(&other, &["config", "user.email", "collab@example.com"]);
@@ -240,8 +263,14 @@ fn uncommitted_changes_stop_everything_and_are_never_stashed() {
     assert!(matches!(err, WorkError::Precondition(_)), "{err}");
     assert!(err.to_string().contains("never stashes"));
     // and the full command stops the same way before Agy is involved
-    assert!(matches!(run(&repo, &args(Some("main"), true)), Err(WorkError::Precondition(_))));
-    assert_eq!(fs::read_to_string(repo.work.join("feature.txt")).unwrap(), "edited\n");
+    assert!(matches!(
+        run(&repo, &args(Some("main"), true)),
+        Err(WorkError::Precondition(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(repo.work.join("feature.txt")).unwrap(),
+        "edited\n"
+    );
     assert!(git(&repo.work, &["stash", "list"]).is_empty());
 }
 
@@ -250,7 +279,10 @@ fn staged_changes_also_stop_the_run() {
     let repo = repo();
     fs::write(repo.work.join("new.txt"), "x").unwrap();
     git(&repo.work, &["add", "new.txt"]);
-    assert!(matches!(rebase::inspect(&repo.work), Err(WorkError::Precondition(_))));
+    assert!(matches!(
+        rebase::inspect(&repo.work),
+        Err(WorkError::Precondition(_))
+    ));
 }
 
 #[test]
@@ -270,18 +302,30 @@ fn detached_head_no_upstream_unborn_and_operations_in_progress_are_refused() {
     assert!(err.to_string().contains("no upstream"), "{err}");
 
     git(&repo.work, &["checkout", "--detach"]);
-    assert!(matches!(rebase::inspect(&repo.work), Err(WorkError::DetachedHead)));
+    assert!(matches!(
+        rebase::inspect(&repo.work),
+        Err(WorkError::DetachedHead)
+    ));
 
     git(&repo.work, &["switch", "feature-x"]);
     fs::create_dir(repo.work.join(".git").join("rebase-merge")).unwrap();
     let err = rebase::inspect(&repo.work).unwrap_err();
-    assert!(err.to_string().contains("rebase is already in progress"), "{err}");
+    assert!(
+        err.to_string().contains("rebase is already in progress"),
+        "{err}"
+    );
     fs::remove_dir(repo.work.join(".git").join("rebase-merge")).unwrap();
 
     let empty = tempfile::tempdir().unwrap();
     git(empty.path(), &["init", "-b", "main"]);
-    assert!(matches!(rebase::inspect(empty.path()), Err(WorkError::Precondition(_))));
+    assert!(matches!(
+        rebase::inspect(empty.path()),
+        Err(WorkError::Precondition(_))
+    ));
 
     let outside = tempfile::tempdir().unwrap();
-    assert!(matches!(rebase::inspect(outside.path()), Err(WorkError::NotARepo)));
+    assert!(matches!(
+        rebase::inspect(outside.path()),
+        Err(WorkError::NotARepo)
+    ));
 }

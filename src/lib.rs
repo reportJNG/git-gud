@@ -14,12 +14,12 @@
 //!   parsing, sessions, terminal launcher, clipboard, workspace planning.
 //! * `config`, `paths`, `errors`, `ui` — configuration file, platform directories and atomic
 //!   writes, the shared error type with exit codes, and plain-text output plus the `Prompter`.
-pub mod errors;
-pub mod ui;
-pub mod paths;
-pub mod config;
 pub mod cli;
-pub mod setup;
-pub mod services;
 pub mod commands;
+pub mod config;
+pub mod errors;
+pub mod paths;
+pub mod services;
+pub mod setup;
+pub mod ui;
 pub mod worker;

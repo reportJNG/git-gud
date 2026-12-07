@@ -72,7 +72,10 @@ fn release_asset_names_agree_between_workflow_installers_and_manifest() {
     assert!(INSTALL_PS1.contains("$AssetName.sha256"));
     assert!(INSTALL_SH.contains("$ASSET.sha256"));
 
-    assert!(CARGO.contains("[[bin]]\nname = \"work\"") || lf(CARGO).contains("[[bin]]\nname = \"work\""));
+    assert!(
+        CARGO.contains("[[bin]]\nname = \"work\"")
+            || lf(CARGO).contains("[[bin]]\nname = \"work\"")
+    );
 }
 
 #[test]
@@ -100,13 +103,29 @@ fn installers_recognise_their_own_binary_by_text_the_binary_really_contains() {
 fn the_release_workflow_only_builds_and_creates_a_draft() {
     let w = lf(WORKFLOW);
     assert!(w.contains("on:\n  push:\n    tags:\n      - \"v*\"\n"));
-    for trigger in ["pull_request", "workflow_dispatch", "schedule:", "branches:", "workflow_run"] {
+    for trigger in [
+        "pull_request",
+        "workflow_dispatch",
+        "schedule:",
+        "branches:",
+        "workflow_run",
+    ] {
         assert!(!w.contains(trigger), "unexpected trigger {trigger}");
     }
     assert!(w.contains("--draft"));
     assert!(w.contains("--verify-tag"));
-    for publishing in ["--draft=false", "gh release edit", "--latest", "git tag", "git push", "prerelease=false"] {
-        assert!(!w.contains(publishing), "the workflow must never publish: {publishing}");
+    for publishing in [
+        "--draft=false",
+        "gh release edit",
+        "--latest",
+        "git tag",
+        "git push",
+        "prerelease=false",
+    ] {
+        assert!(
+            !w.contains(publishing),
+            "the workflow must never publish: {publishing}"
+        );
     }
     // read-only by default; exactly one job may write (the one creating the draft)
     assert!(w.contains("permissions:\n  contents: read\n"));
@@ -121,13 +140,22 @@ fn the_release_workflow_only_builds_and_creates_a_draft() {
 fn every_action_in_the_release_workflow_is_pinned_to_a_full_commit_sha() {
     let w = lf(WORKFLOW);
     let uses: Vec<&str> = w.lines().filter(|l| l.contains("uses: ")).collect();
-    assert!(uses.len() >= 3, "expected the checkout and artifact actions");
+    assert!(
+        uses.len() >= 3,
+        "expected the checkout and artifact actions"
+    );
     for line in uses {
-        let after_at = line.split('@').nth(1).unwrap_or_else(|| panic!("no @ in {line}"));
+        let after_at = line
+            .split('@')
+            .nth(1)
+            .unwrap_or_else(|| panic!("no @ in {line}"));
         let sha: String = after_at.chars().take(40).collect();
         assert_eq!(sha.len(), 40, "{line}");
         assert!(sha.chars().all(|c| c.is_ascii_hexdigit()), "{line}");
-        assert!(line.contains(" # v"), "pinned action needs a version comment: {line}");
+        assert!(
+            line.contains(" # v"),
+            "pinned action needs a version comment: {line}"
+        );
     }
 }
 
@@ -138,7 +166,10 @@ fn only_the_four_feature_modules_live_in_the_commands_directory() {
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["agent.rs", "mod.rs", "rebase.rs", "ship.rs", "workspace.rs"]);
+    assert_eq!(
+        names,
+        ["agent.rs", "mod.rs", "rebase.rs", "ship.rs", "workspace.rs"]
+    );
 
     let declared = fs::read_to_string(src_dir().join("commands").join("mod.rs")).unwrap();
     let modules: Vec<&str> = declared
@@ -168,14 +199,29 @@ fn work_never_edits_agy_settings_or_writes_to_github() {
 fn agent_and_rebase_reach_agy_only_through_the_shared_runner() {
     for (path, text) in all_source() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let parent = path.parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        let parent = path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         // only the runner builds the Agy command, and only the worker runs it
         if name != "agy_runner.rs" && name != "worker.rs" {
-            assert!(!text.contains("agy_runner::command("), "{parent}/{name} builds an Agy command");
+            assert!(
+                !text.contains("agy_runner::command("),
+                "{parent}/{name} builds an Agy command"
+            );
         }
         if name == "agent.rs" || name == "rebase.rs" {
-            assert!(text.contains("agy_runner::run("), "{name} must use the shared runner");
-            assert!(!text.contains("std::process"), "{name} must not start processes itself");
+            assert!(
+                text.contains("agy_runner::run("),
+                "{name} must use the shared runner"
+            );
+            assert!(
+                !text.contains("std::process"),
+                "{name} must not start processes itself"
+            );
         }
     }
 }

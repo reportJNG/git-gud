@@ -35,7 +35,8 @@ impl Unavailable {
     pub fn message(&self) -> String {
         match self {
             Unavailable::NoDisplay => {
-                "no graphical session was found (WAYLAND_DISPLAY and DISPLAY are not set)".to_string()
+                "no graphical session was found (WAYLAND_DISPLAY and DISPLAY are not set)"
+                    .to_string()
             }
             Unavailable::NoTerminal(tried) => format!(
                 "no supported terminal emulator was found (tried: {})",
@@ -140,16 +141,18 @@ fn open_platform(
 
     let (program, flags) = match terminal_override {
         Some(chosen) => {
-            let (_, flags) =
-                emulator_flags(chosen).ok_or_else(|| Unavailable::UnsupportedOverride(chosen.to_string()))?;
+            let (_, flags) = emulator_flags(chosen)
+                .ok_or_else(|| Unavailable::UnsupportedOverride(chosen.to_string()))?;
             let path = if chosen.contains('/') {
                 std::path::PathBuf::from(chosen)
             } else {
-                which::which(chosen).map_err(|_| Unavailable::NoTerminal(vec![KNOWN_EMULATORS
-                    .iter()
-                    .map(|(n, _)| *n)
-                    .find(|n| chosen.ends_with(n))
-                    .unwrap_or("the configured emulator")]))?
+                which::which(chosen).map_err(|_| {
+                    Unavailable::NoTerminal(vec![KNOWN_EMULATORS
+                        .iter()
+                        .map(|(n, _)| *n)
+                        .find(|n| chosen.ends_with(n))
+                        .unwrap_or("the configured emulator")])
+                })?
             };
             (path, flags)
         }
@@ -189,7 +192,10 @@ mod tests {
     fn known_emulators_are_matched_by_file_name() {
         assert_eq!(emulator_flags("konsole").unwrap().0, "konsole");
         assert_eq!(emulator_flags("/usr/bin/xterm").unwrap().1, ["-e"]);
-        assert_eq!(emulator_flags("C:\\tools\\Alacritty.EXE").unwrap().0, "alacritty");
+        assert_eq!(
+            emulator_flags("C:\\tools\\Alacritty.EXE").unwrap().0,
+            "alacritty"
+        );
         assert!(emulator_flags("bash").is_none());
         assert!(emulator_flags("/opt/evil/konsole-wrapper").is_none());
     }
@@ -200,13 +206,15 @@ mod tests {
         let (_, flags) = emulator_flags("gnome-terminal").unwrap();
         assert_eq!(
             emulator_args(flags, &exe, "20261203T203015Z-1f3a"),
-            ["--", "/usr/local/bin/work", "__worker", "20261203T203015Z-1f3a"]
+            [
+                "--",
+                "/usr/local/bin/work",
+                "__worker",
+                "20261203T203015Z-1f3a"
+            ]
         );
         let (_, kitty) = emulator_flags("kitty").unwrap();
-        assert_eq!(
-            emulator_args(kitty, &exe, "id")[0],
-            "/usr/local/bin/work"
-        );
+        assert_eq!(emulator_args(kitty, &exe, "id")[0], "/usr/local/bin/work");
     }
 
     #[test]
@@ -214,14 +222,27 @@ mod tests {
         let names: Vec<&str> = KNOWN_EMULATORS.iter().map(|(n, _)| *n).collect();
         assert_eq!(
             names,
-            ["gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "xterm"]
+            [
+                "gnome-terminal",
+                "konsole",
+                "xfce4-terminal",
+                "kitty",
+                "alacritty",
+                "xterm"
+            ]
         );
     }
 
     #[test]
     fn messages_say_what_is_wrong() {
-        assert!(Unavailable::NoDisplay.message().contains("graphical session"));
-        assert!(Unavailable::NoTerminal(vec!["xterm"]).message().contains("xterm"));
-        assert!(Unavailable::UnsupportedOverride("bash".into()).message().contains("not supported"));
+        assert!(Unavailable::NoDisplay
+            .message()
+            .contains("graphical session"));
+        assert!(Unavailable::NoTerminal(vec!["xterm"])
+            .message()
+            .contains("xterm"));
+        assert!(Unavailable::UnsupportedOverride("bash".into())
+            .message()
+            .contains("not supported"));
     }
 }

@@ -15,11 +15,11 @@
 //! | `clipboard` | Copy the cleaned response to the clipboard with an honest result. |
 //! | `workspace_plan` | Pure URL parsing, name validation and plan building for `work workspace`. |
 
-pub mod git;
 pub mod agy_events;
 pub mod agy_runner;
-pub mod sessions;
 pub mod clipboard;
+pub mod git;
+pub mod github;
+pub mod sessions;
 pub mod terminal;
 pub mod workspace_plan;
-pub mod github;

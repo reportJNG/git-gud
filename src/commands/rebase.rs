@@ -86,7 +86,9 @@ pub fn fill_template(template: &str, values: &[(&str, &str)]) -> Result<String> 
             .find(|(name, _)| *name == key)
             .map(|(_, v)| *v)
             .ok_or_else(|| {
-                WorkError::Failed(format!("the rebase template uses an unknown placeholder {{{{{key}}}}}"))
+                WorkError::Failed(format!(
+                    "the rebase template uses an unknown placeholder {{{{{key}}}}}"
+                ))
             })?;
         out.push_str(value);
         rest = &after[end + 2..];
@@ -99,7 +101,8 @@ pub fn fill_template(template: &str, values: &[(&str, &str)]) -> Result<String> 
 /// task says so explicitly instead of inventing one.
 pub fn build_task(facts: &RebaseFacts) -> Result<String> {
     let pr = facts.pr_url.clone().unwrap_or_else(|| {
-        "not identified by WORK (the GitHub CLI was not available or found no pull request)".to_string()
+        "not identified by WORK (the GitHub CLI was not available or found no pull request)"
+            .to_string()
     });
     fill_template(
         REBASE_TEMPLATE,
@@ -143,9 +146,14 @@ pub struct Preflight {
 pub fn inspect(cwd: &Path) -> Result<Preflight> {
     let repo = git::repo_info(cwd)?;
     let st = git::status(&repo.root)?;
-    let branch = st.branch().map(str::to_string).ok_or(WorkError::DetachedHead)?;
+    let branch = st
+        .branch()
+        .map(str::to_string)
+        .ok_or(WorkError::DetachedHead)?;
     let head = st.oid.clone().ok_or_else(|| {
-        WorkError::Precondition("this repository has no commits yet; there is nothing to rebase".to_string())
+        WorkError::Precondition(
+            "this repository has no commits yet; there is nothing to rebase".to_string(),
+        )
     })?;
     if let Some(op) = git::operation_in_progress(&repo.git_dir) {
         return Err(WorkError::Precondition(format!(
@@ -170,7 +178,10 @@ pub fn inspect(cwd: &Path) -> Result<Preflight> {
             "branch {branch} tracks a local branch, not a remote one"
         )));
     }
-    let upstream_branch = merge.strip_prefix("refs/heads/").unwrap_or(&merge).to_string();
+    let upstream_branch = merge
+        .strip_prefix("refs/heads/")
+        .unwrap_or(&merge)
+        .to_string();
     Ok(Preflight {
         root: repo.root,
         branch,
@@ -260,7 +271,12 @@ fn resolve_base(
 ) -> Result<BaseChoice> {
     if let Some(base) = &args.base {
         git::precheck_branch_name(base).map_err(WorkError::Invalid)?;
-        let remote = choose_base_remote(false, args.base_remote.as_deref(), &pre.push_remote, remotes)?;
+        let remote = choose_base_remote(
+            false,
+            args.base_remote.as_deref(),
+            &pre.push_remote,
+            remotes,
+        )?;
         return Ok(BaseChoice {
             branch: base.clone(),
             remote,
@@ -291,10 +307,17 @@ fn resolve_base(
             let (detection, configured_missing) =
                 git::detect_base(&pre.root, &pre.push_remote, cfg.git.base_branch.as_deref())?;
             if configured_missing {
-                ui::warn("The configured base branch does not exist in this repository; ignoring it.");
+                ui::warn(
+                    "The configured base branch does not exist in this repository; ignoring it.",
+                );
             }
             let branch = git::require_base(detection)?;
-            let remote = choose_base_remote(false, args.base_remote.as_deref(), &pre.push_remote, remotes)?;
+            let remote = choose_base_remote(
+                false,
+                args.base_remote.as_deref(),
+                &pre.push_remote,
+                remotes,
+            )?;
             Ok(BaseChoice {
                 branch,
                 remote,
@@ -342,10 +365,17 @@ pub fn run(
     let pre = inspect(cwd)?;
 
     ui::info(&format!("Repository:  {}", pre.root.display()));
-    ui::info(&format!("Branch:      {}  (HEAD {})", pre.branch, git::short_sha(&pre.head)));
+    ui::info(&format!(
+        "Branch:      {}  (HEAD {})",
+        pre.branch,
+        git::short_sha(&pre.head)
+    ));
     ui::info(&format!("Agy:         {}", agy.display()));
     if !pre.untracked.is_empty() {
-        ui::warn(&format!("{} untracked file(s) are present; Agy may see them:", pre.untracked.len()));
+        ui::warn(&format!(
+            "{} untracked file(s) are present; Agy may see them:",
+            pre.untracked.len()
+        ));
         for p in pre.untracked.iter().take(10) {
             ui::info(&format!("  {p}"));
         }
@@ -403,8 +433,15 @@ pub fn run(
     ));
     match &base.pr {
         Some(pr) => {
-            ui::info(&format!("Base:        {}/{}  (from pull request #{})", base.remote, base.branch, pr.number));
-            ui::info(&format!("PR:          {}  ({})", pr.url, pr.state.to_lowercase()));
+            ui::info(&format!(
+                "Base:        {}/{}  (from pull request #{})",
+                base.remote, base.branch, pr.number
+            ));
+            ui::info(&format!(
+                "PR:          {}  ({})",
+                pr.url,
+                pr.state.to_lowercase()
+            ));
         }
         None => {
             ui::info(&format!("Base:        {}/{}", base.remote, base.branch));
@@ -415,7 +452,9 @@ pub fn run(
     ui::info("Agy will fetch, rebase the branch onto the base, resolve conflicts, and update the push target with");
     ui::info("--force-with-lease pinned to the commit shown above. It is told not to run tests or builds and not");
     ui::info("to post any pull-request comment or review. Agy uses YOUR Agy permissions: if git commands are not");
-    ui::info("allowed there, Agy will be refused and WORK will report the run as incomplete or failed.");
+    ui::info(
+        "allowed there, Agy will be refused and WORK will report the run as incomplete or failed.",
+    );
     ui::blank();
 
     let must_ask = !base.confirmed;
@@ -463,13 +502,18 @@ pub fn run(
 
     match handle {
         RunHandle::Launched { session_id, dir } => {
-            ui::ok(&format!("Agy started in a new window (session {session_id})"));
+            ui::ok(&format!(
+                "Agy started in a new window (session {session_id})"
+            ));
             ui::info("When it finishes, the window shows a read-only check of the real Git state.");
             ui::info(&format!("Session folder: {}", dir.display()));
             Ok(0)
         }
         RunHandle::Finished {
-            state, exit_code, dir, ..
+            state,
+            exit_code,
+            dir,
+            ..
         } => {
             if state != SessionState::Completed {
                 ui::info(&format!("Session folder: {}", dir.display()));
@@ -501,9 +545,18 @@ mod flow_tests {
     #[test]
     fn base_remote_choice() {
         let r = remotes(&["origin", "upstream"]);
-        assert_eq!(choose_base_remote(false, None, "origin", &r).unwrap(), "origin");
-        assert_eq!(choose_base_remote(true, None, "origin", &r).unwrap(), "upstream");
-        assert_eq!(choose_base_remote(true, Some("origin"), "origin", &r).unwrap(), "origin");
+        assert_eq!(
+            choose_base_remote(false, None, "origin", &r).unwrap(),
+            "origin"
+        );
+        assert_eq!(
+            choose_base_remote(true, None, "origin", &r).unwrap(),
+            "upstream"
+        );
+        assert_eq!(
+            choose_base_remote(true, Some("origin"), "origin", &r).unwrap(),
+            "origin"
+        );
         assert!(choose_base_remote(true, None, "origin", &remotes(&["origin"])).is_err());
         assert!(choose_base_remote(false, Some("nope"), "origin", &r).is_err());
     }
@@ -511,9 +564,15 @@ mod flow_tests {
     #[test]
     fn only_an_open_pull_request_for_this_branch_is_accepted() {
         assert!(validate_pr(&pr("OPEN", "feat", false), "feat").is_ok());
-        assert!(validate_pr(&pr("MERGED", "feat", false), "feat").unwrap_err().to_string().contains("MERGED"));
+        assert!(validate_pr(&pr("MERGED", "feat", false), "feat")
+            .unwrap_err()
+            .to_string()
+            .contains("MERGED"));
         assert!(validate_pr(&pr("CLOSED", "feat", false), "feat").is_err());
-        assert!(validate_pr(&pr("OPEN", "other", false), "feat").unwrap_err().to_string().contains("not confident"));
+        assert!(validate_pr(&pr("OPEN", "other", false), "feat")
+            .unwrap_err()
+            .to_string()
+            .contains("not confident"));
     }
 
     #[test]
@@ -589,7 +648,10 @@ mod template_tests {
     fn unknown_and_unclosed_placeholders_are_errors() {
         assert!(fill_template("hello {{NOPE}}", &[("YES", "1")]).is_err());
         assert!(fill_template("hello {{YES", &[("YES", "1")]).is_err());
-        assert_eq!(fill_template("a {{YES}} b {{YES}}", &[("YES", "1")]).unwrap(), "a 1 b 1");
+        assert_eq!(
+            fill_template("a {{YES}} b {{YES}}", &[("YES", "1")]).unwrap(),
+            "a 1 b 1"
+        );
         assert_eq!(fill_template("plain", &[]).unwrap(), "plain");
     }
 

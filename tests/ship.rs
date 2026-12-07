@@ -55,7 +55,10 @@ fn fixture() -> Fixture {
     git(&work, &["init", "-b", "main"]);
     git(&work, &["config", "user.name", "Test"]);
     git(&work, &["config", "user.email", "test@example.com"]);
-    git(&work, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(
+        &work,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
     std::fs::write(work.join("README.md"), "hello\n").unwrap();
     git(&work, &["add", "."]);
     git(&work, &["commit", "-m", "init"]);
@@ -93,16 +96,31 @@ fn on_main_creates_a_feature_branch_commits_and_pushes() {
     change_files(&fx.work);
     // answers: new branch name, view diff?, commit message, continue?
     let mut p = ScriptedPrompter::new(["feature/x", "n", "#123 fix login", "y"]);
-    let code = ship::run(&args(None, None, false), &Config::default(), &fx.work, &mut p).unwrap();
+    let code = ship::run(
+        &args(None, None, false),
+        &Config::default(),
+        &fx.work,
+        &mut p,
+    )
+    .unwrap();
     assert_eq!(code, 0);
 
     assert_eq!(branch_of(&fx.work), "feature/x");
-    assert_eq!(git(&fx.work, &["log", "-1", "--format=%s"]), "#123 fix login");
     assert_eq!(
-        git(&fx.work, &["rev-parse", "--abbrev-ref", "feature/x@{upstream}"]),
+        git(&fx.work, &["log", "-1", "--format=%s"]),
+        "#123 fix login"
+    );
+    assert_eq!(
+        git(
+            &fx.work,
+            &["rev-parse", "--abbrev-ref", "feature/x@{upstream}"]
+        ),
         "origin/feature/x"
     );
-    git(&fx.remote, &["rev-parse", "--verify", "refs/heads/feature/x"]);
+    git(
+        &fx.remote,
+        &["rev-parse", "--verify", "refs/heads/feature/x"],
+    );
     // main was not touched on the remote
     assert_eq!(
         git(&fx.remote, &["rev-parse", "main"]),
@@ -116,7 +134,13 @@ fn an_existing_branch_name_is_rejected_and_asked_again() {
     change_files(&fx.work);
     // "main" exists, so the second answer is used
     let mut p = ScriptedPrompter::new(["main", "feature/y", "n", "msg", "y"]);
-    ship::run(&args(None, None, false), &Config::default(), &fx.work, &mut p).unwrap();
+    ship::run(
+        &args(None, None, false),
+        &Config::default(),
+        &fx.work,
+        &mut p,
+    )
+    .unwrap();
     assert_eq!(branch_of(&fx.work), "feature/y");
 }
 
@@ -158,7 +182,13 @@ fn a_branch_tracking_another_remote_keeps_pushing_there() {
 
     // the configured default remote is `origin`, but the branch already tracks `fork/feat`
     let mut p = ScriptedPrompter::new(Vec::<String>::new());
-    let code = ship::run(&args(None, Some("to the fork"), true), &Config::default(), &fx.work, &mut p).unwrap();
+    let code = ship::run(
+        &args(None, Some("to the fork"), true),
+        &Config::default(),
+        &fx.work,
+        &mut p,
+    )
+    .unwrap();
     assert_eq!(code, 0);
     assert_eq!(
         git(&fork, &["rev-parse", "feat"]),
@@ -172,7 +202,13 @@ fn a_clean_tree_is_not_an_error_and_creates_nothing() {
     let fx = fixture();
     let before = git(&fx.work, &["rev-parse", "HEAD"]);
     let mut p = ScriptedPrompter::new(Vec::<String>::new());
-    let code = ship::run(&args(None, None, false), &Config::default(), &fx.work, &mut p).unwrap();
+    let code = ship::run(
+        &args(None, None, false),
+        &Config::default(),
+        &fx.work,
+        &mut p,
+    )
+    .unwrap();
     assert_eq!(code, 0);
     assert_eq!(git(&fx.work, &["rev-parse", "HEAD"]), before);
 }
@@ -183,7 +219,13 @@ fn detached_head_stops() {
     git(&fx.work, &["checkout", "--detach"]);
     change_files(&fx.work);
     let mut p = ScriptedPrompter::new(Vec::<String>::new());
-    let err = ship::run(&args(None, None, false), &Config::default(), &fx.work, &mut p).unwrap_err();
+    let err = ship::run(
+        &args(None, None, false),
+        &Config::default(),
+        &fx.work,
+        &mut p,
+    )
+    .unwrap_err();
     assert!(matches!(err, WorkError::DetachedHead));
 }
 
@@ -194,7 +236,13 @@ fn cancelling_leaves_files_staged_nothing_committed_and_no_new_branch() {
     let head_before = git(&fx.work, &["rev-parse", "HEAD"]);
     // branch name, view diff?, message, continue? → no
     let mut p = ScriptedPrompter::new(["feature/z", "n", "msg", "n"]);
-    let err = ship::run(&args(None, None, false), &Config::default(), &fx.work, &mut p).unwrap_err();
+    let err = ship::run(
+        &args(None, None, false),
+        &Config::default(),
+        &fx.work,
+        &mut p,
+    )
+    .unwrap_err();
     assert!(matches!(err, WorkError::Cancelled));
     assert_eq!(git(&fx.work, &["rev-parse", "HEAD"]), head_before);
     assert_eq!(branch_of(&fx.work), "main");
@@ -209,7 +257,13 @@ fn an_ambiguous_base_branch_stops_instead_of_guessing() {
     git(&fx.work, &["switch", "-c", "feat"]);
     change_files(&fx.work);
     let mut p = ScriptedPrompter::new(Vec::<String>::new());
-    let err = ship::run(&args(None, Some("msg"), true), &Config::default(), &fx.work, &mut p).unwrap_err();
+    let err = ship::run(
+        &args(None, Some("msg"), true),
+        &Config::default(),
+        &fx.work,
+        &mut p,
+    )
+    .unwrap_err();
     assert!(matches!(err, WorkError::Precondition(_)), "{err}");
     assert!(err.to_string().contains("main") && err.to_string().contains("master"));
     // nothing was committed
@@ -239,7 +293,13 @@ fn a_repository_without_commits_stops_with_an_explanation() {
     git(tmp.path(), &["config", "user.email", "test@example.com"]);
     std::fs::write(tmp.path().join("a.txt"), "a").unwrap();
     let mut p = ScriptedPrompter::new(Vec::<String>::new());
-    let err = ship::run(&args(None, None, true), &Config::default(), tmp.path(), &mut p).unwrap_err();
+    let err = ship::run(
+        &args(None, None, true),
+        &Config::default(),
+        tmp.path(),
+        &mut p,
+    )
+    .unwrap_err();
     assert!(matches!(err, WorkError::Precondition(_)), "{err}");
 }
 
@@ -247,7 +307,13 @@ fn a_repository_without_commits_stops_with_an_explanation() {
 fn outside_a_repository_stops() {
     let tmp = tempfile::tempdir().unwrap();
     let mut p = ScriptedPrompter::new(Vec::<String>::new());
-    let err = ship::run(&args(None, None, true), &Config::default(), tmp.path(), &mut p).unwrap_err();
+    let err = ship::run(
+        &args(None, None, true),
+        &Config::default(),
+        tmp.path(),
+        &mut p,
+    )
+    .unwrap_err();
     assert!(matches!(err, WorkError::NotARepo));
 }
 
@@ -257,7 +323,10 @@ fn a_failed_push_keeps_the_local_commit_and_reports_partial() {
     git(&fx.work, &["switch", "-c", "feat"]);
     git(&fx.work, &["push", "-u", "origin", "feat"]);
     let broken = fx.work.parent().unwrap().join("does-not-exist.git");
-    git(&fx.work, &["remote", "set-url", "origin", broken.to_str().unwrap()]);
+    git(
+        &fx.work,
+        &["remote", "set-url", "origin", broken.to_str().unwrap()],
+    );
     change_files(&fx.work);
 
     let mut p = ScriptedPrompter::new(Vec::<String>::new());
@@ -269,5 +338,8 @@ fn a_failed_push_keeps_the_local_commit_and_reports_partial() {
     )
     .unwrap_err();
     assert!(matches!(err, WorkError::Partial(_)), "{err}");
-    assert_eq!(git(&fx.work, &["log", "-1", "--format=%s"]), "will not push");
+    assert_eq!(
+        git(&fx.work, &["log", "-1", "--format=%s"]),
+        "will not push"
+    );
 }
