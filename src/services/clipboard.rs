@@ -48,6 +48,15 @@ pub fn strip_ansi(input: &str) -> String {
                         }
                     }
                 }
+                // nF escape sequence: ESC <intermediate 0x20..=0x2F>* <final 0x30..=0x7E> (e.g. ESC ( B)
+                Some(' '..='/') => {
+                    while matches!(chars.peek(), Some(' '..='/')) {
+                        chars.next();
+                    }
+                    if matches!(chars.peek(), Some('0'..='~')) {
+                        chars.next();
+                    }
+                }
                 // any other two-character escape is dropped
                 _ => {}
             },
@@ -139,7 +148,9 @@ fn run_helper(
         .spawn()
         .map_err(|e| e.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| e.to_string())?;
     }
     let status = child.wait().map_err(|e| e.to_string())?;
     if status.success() {
@@ -171,12 +182,16 @@ mod tests {
 
     #[test]
     fn clean_text_trims_trailing_whitespace_only() {
-        assert_eq!(clean_text("  keep leading\nand inner\n\n  \n"), "  keep leading\nand inner");
+        assert_eq!(
+            clean_text("  keep leading\nand inner\n\n  \n"),
+            "  keep leading\nand inner"
+        );
     }
 
     #[test]
     fn helper_order_depends_on_the_session_type() {
-        let names = |w| -> Vec<&'static str> { helper_candidates(w).into_iter().map(|(n, _)| n).collect() };
+        let names =
+            |w| -> Vec<&'static str> { helper_candidates(w).into_iter().map(|(n, _)| n).collect() };
         assert_eq!(names(true), ["wl-copy", "xclip", "xsel"]);
         assert_eq!(names(false), ["xclip", "xsel", "wl-copy"]);
         let xclip = helper_candidates(false)[0];
