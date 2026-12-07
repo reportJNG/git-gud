@@ -8,10 +8,10 @@ Run on **Windows and Linux**. Quote the exact commands from the README/Agy docs;
 
 | ID | Check | Proves / code path | Result |
 |---|---|---|---|
-| P0-1 | `agy --version`; pipe one line `{"event":"user","message":{"content":"Reply with: ok"}}` into `agy --input-format stream-json --output-format stream-json --disable-slash-commands --add-dir .`. Expect `init` → `step_update` → `result` with `status":"SUCCESS"`, exit 0 | stream-json works; minimum Agy version | ☐ |
+| P0-1 | `agy --version`; pipe one line `{"event":"user","message":{"content":"Reply with: ok"}}` into `agy --input-format stream-json --output-format stream-json --disable-slash-commands --add-dir .`. Expect `init` → `step_update` → `result` with `status":"SUCCESS"`, exit 0 | stream-json works; minimum Agy version | ☑ (Linux: `agy 1.5.25`, exit 0, `SUCCESS`) |
 | P0-2 | Same on Windows when `agy` resolves to `agy.cmd` (`where agy`): does Rust-spawned execution work with the `--add-dir` path? If refused, note the error | `.cmd` shim handling (R6) | ☐ |
 | P0-3 | Ask Agy (default settings) to run a command your Agy does not allow. Record exit code, the exact stderr notice, whether `denied_actions` appears on stdout | `agy_events` denial detection fixtures (R2) | ☐ |
-| P0-4 | `init.cwd` equals the repo root when launched with working dir + `--add-dir <root>` | cwd handling | ☐ |
+| P0-4 | `init.cwd` equals the repo root when launched with working dir + `--add-dir <root>` | cwd handling | ☑ (Linux: `init.cwd` = `/home/sky/Work/git-gud`) |
 | P0-5 | Ctrl+C in the console while Agy runs with piped stdio: Agy stops; note exit code and `result.status` | interrupt mapping | ☐ |
 | P0-6 | In Agy `/permissions` allow `command(regex:git( .*)?)`; with `agy -p`/stream-json does `git status` run headless? (issue #548) | rebase prerequisite (R3) | ☐ |
 | P0-7 | Windows: new console via `work agent`: output appears in the **new** window only, Enter closes it. Test PowerShell, cmd, Windows Terminal | `terminal.rs` + `worker.rs` console I/O (R4) | ☐ |
@@ -19,16 +19,16 @@ Run on **Windows and Linux**. Quote the exact commands from the README/Agy docs;
 | P0-9 | A task starting with `/model x` reaches Agy as plain text (no exit 2) | `--disable-slash-commands` | ☐ |
 | P0-10 | Close the worker window mid-run (and, on Linux, `kill` the worker): no `agy` process remains (Task Manager / `ps`) | orphan cleanup (R7) | ☐ |
 | P0-11 | Large prompt (~500 KB) is accepted over stdin | 1 MiB cap | ☐ |
-| P0-12 | Clipboard: Windows paste works; Linux with `wl-copy`/`xclip`: text survives after the window closes | clipboard (R11) | ☐ |
+| P0-12 | Clipboard: Windows paste works; Linux with `wl-copy`/`xclip`: text survives after the window closes | clipboard (R11) | ☐ (Linux Wayland `wl-copy`/`wl-paste` verified; Windows & `xclip` pending) |
 
-## B. Build and test (first time the code is ever compiled)
+## B. Build and test (verified on Linux x86-64; Windows pending)
 
 ```bash
-cargo generate-lockfile            # then: git add Cargo.lock && git commit
-cargo fmt --check                  # or: cargo fmt   (nothing has been formatted by the agent)
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo build --release
+cargo generate-lockfile            # done and committed
+cargo fmt --check                  # passed on Linux (2026-12-07)
+cargo clippy --all-targets -- -D warnings   # passed on Linux (2026-12-07)
+cargo test                         # 189 passed, 0 failed on Linux (2026-12-07)
+cargo build --release --locked     # passed on Linux (2026-12-07)
 ```
 **Expect compile errors and test failures on the first run**: no code was compiled by its author. Fix them with ordinary commits.
 
@@ -73,4 +73,4 @@ Notes for the first run:
 
 ## E. Evidence log
 
-_Add dated lines here as checks pass or fail._
+- **2026-12-07 · Linux x86-64 (`rustc 1.98.1`, `agy 1.5.25`):** Generated `Cargo.lock`, fixed `strip_ansi` nF escape handling (`ESC ( B`) and 5 clippy lints, formatted with `cargo fmt`. Passed `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (144 lib unit + 8 consistency + 10 rebase + 9 runner + 12 ship + 6 workspace = 189 passed, 0 failed), and `cargo build --release --locked`. Installed `work 0.1.0` to `~/.local/bin/work`. Verified `P0-1` / `P0-4` (`agy` stream-json `init`/`step_update`/`result` `SUCCESS`, exit 0, `init.cwd` matching repo root) and `wl-copy` / `wl-paste` on Wayland. Windows checks, remaining `P0` / `C` / `C2` items, and release remain pending.

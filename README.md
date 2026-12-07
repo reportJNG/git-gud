@@ -20,7 +20,7 @@ One executable · Windows and Linux · no runtime to install
 | [`work rebase`](#work-rebase) | Have Agy rebase your pull-request branch onto its base and push it, then verify the result with Git. |
 
 > [!WARNING]
-> **Status:** code-complete but **not yet compiled, tested or run**, and no release is published. See the [owner checklist](docs/plan/16-owner-checklist.md).
+> **Status:** Linux x86-64 builds, passes `cargo test` and installs from source; **no release is published yet**, and Windows and full live workflow checks are still pending in the [owner checklist](docs/plan/16-owner-checklist.md).
 
 ## Install
 
@@ -47,8 +47,9 @@ Open a **new terminal**, run `work --help`, then `work setup` (optional). The in
 **From source** (until the first release is published; needs [Rust](https://rustup.rs) 1.80+):
 
 ```bash
-cargo generate-lockfile        # first time only
 cargo install --path . --locked
+# On Linux, if ~/.cargo/bin is not on PATH, install into ~/.local/bin instead:
+cargo install --path . --locked --root ~/.local
 ```
 
 ## Commands

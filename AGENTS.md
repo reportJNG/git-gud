@@ -119,7 +119,7 @@ cargo test      # builds the fake_agy example that tests/runner.rs and tests/reb
 
 ## 7. Verification status
 
-The code is **complete but unverified**: it was written and statically reviewed (see [docs/plan/17-static-review.md](docs/plan/17-static-review.md)) without compiling or running anything. Expect compile errors or test failures on the first `cargo build` / `cargo test`, and fix them with ordinary commits. `Cargo.lock` is intentionally not committed yet (`cargo generate-lockfile` is an owner step); the release workflow refuses to run without it. No release has been published.
+`Cargo.lock` is generated and committed, and on **Linux x86-64** (`rustc 1.98.1`), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (189 tests), and `cargo build --release --locked` pass. Windows verification, live `work` end-to-end checks, and publishing a release remain pending; see [docs/plan/16-owner-checklist.md](docs/plan/16-owner-checklist.md).
 
 ## 8. Where to find the reasons
 
