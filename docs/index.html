@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>git-gud · work CLI</title>
-<meta name="description" content="work: ship, agent, workspace and rebase workflows in one small, fast, native command-line tool for Windows and Linux.">
+<meta name="description" content="work: a terminal UI plus ship, agent, workspace and rebase workflows in one small, fast, native command-line tool for Windows and Linux.">
 <style>
   :root {
     --bg: #f6f7f9; --surface: #ffffff; --text: #14171f; --muted: #5b6475;
@@ -126,7 +126,7 @@
   <header class="hero" id="top">
     <span class="badge">Windows · Linux · single executable</span>
     <h1>Ship, delegate, clone and rebase <em>faster</em>.</h1>
-    <p class="lead"><code>work</code> is a small, fast command-line tool for four everyday developer workflows. Each one previews what it will do, asks once, and never destroys your work.</p>
+    <p class="lead"><code>work</code> is a small, fast terminal workspace for your repositories: a TUI plus four everyday workflows. Each one previews what it will do, asks once, and never destroys your work.</p>
     <div class="cta">
       <a class="btn primary" href="#install">Install</a>
       <a class="btn" href="https://github.com/reportJNG/git-gud">View on GitHub</a>
@@ -143,7 +143,7 @@
       </div>
       <div class="card">
         <h3><code>work agent</code></h3>
-        <p>Send a task to Google Antigravity CLI (<code>agy</code>) in its own window and copy the answer to your clipboard.</p>
+        <p>Send a task to Claude Code and keep a complete record: a Markdown report with a short English and Arabic result.</p>
       </div>
       <div class="card">
         <h3><code>work workspace</code></h3>
@@ -151,7 +151,7 @@
       </div>
       <div class="card">
         <h3><code>work rebase</code></h3>
-        <p>Have Agy rebase your pull-request branch onto its base and push it, then verify the real Git state.</p>
+        <p>Have Claude rebase your pull-request branch onto its base and push it, then verify the real Git state.</p>
       </div>
     </div>
   </section>
@@ -176,7 +176,7 @@ Plan:
 
   <section id="install" aria-labelledby="inst">
     <h2 id="inst">Install</h2>
-    <p class="sub">You need <strong>Git</strong>, plus <strong>Agy</strong> for <code>agent</code> and <code>rebase</code>. No Rust, Python or Node.</p>
+    <p class="sub">You need <strong>Git</strong>, plus <strong>Claude Code</strong> (logged in) for <code>agent</code> and <code>rebase</code>. No Rust, Python or Node.</p>
 
     <div class="tabs">
       <input type="radio" name="tab" id="t-win" checked>
@@ -225,7 +225,7 @@ cargo install --path . --locked</pre></div>
       <li>Previews first, then asks <strong>once</strong>.</li>
       <li>Never force-pushes in <code>ship</code>; rebase uses a pinned <code>--force-with-lease</code>.</li>
       <li>Never overwrites or deletes your files.</li>
-      <li>Never writes to GitHub or edits Agy's settings.</li>
+      <li>Never writes to GitHub or edits Claude Code's settings.</li>
       <li>Checks the real Git state after a rebase.</li>
       <li>Reports failures as failures, never as success.</li>
     </ul>
