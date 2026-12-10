@@ -354,6 +354,7 @@ Both must be absolute, different, and neither may be inside the other. Two more 
 * The **plan is validated first** and every problem is reported at once: invalid names, missing prefix, branch conflicts (local, on the remote, or already used by another workspace in the database), existing folders.
 * Creation is **transactional**: if one project fails or you cancel, only the worktrees created by that run are removed again (a branch is deleted only while it still points at the commit it was created at). Pre-existing folders and branches are never touched.
 * A main repository's checked-out branch is never changed.
+* **Local environment files.** A worktree only holds tracked files, so WORK also copies the main repository's *ignored, untracked* `.env` and `.env.<suffix>` files (up to three folders deep, e.g. `apps/web/.env.local`) into the matching worktree. Templates such as `.env.example` are tracked and never matched; nothing else is copied. An existing file is never overwritten, a copy that Git would not ignore in the worktree is removed again, contents are never read into logs or reports (only file names), and a problem never rolls the workspace back: it is shown under the project in the result. A main repository with no env file is reported as such.
 
 **Rename** (`R`) previews every folder move and branch rename first, performs them, and undoes the completed steps if one fails. Remote branches are not renamed.
 

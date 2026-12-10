@@ -459,6 +459,7 @@ fn run_create(
                     c.branch,
                     c.path.display()
                 ));
+                lines.push(format!("{:<22} {}", "", c.env.summary()));
             }
             lines.push(String::new());
             lines.push("Select it with W and Enter to browse its files.".to_string());

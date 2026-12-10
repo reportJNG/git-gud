@@ -14,6 +14,8 @@
 //!   branch is deleted only while it still points at the commit it was created at — and the result
 //!   says exactly what was created, rolled back and left behind. Pre-existing folders and branches
 //!   are never touched.
+//!   Each new worktree also receives the main repository's ignored local environment files
+//!   (`services::env_files`); problems there are reported per project and never roll anything back.
 //! * **Rename** — [`plan_rename`] previews every folder move and branch rename; [`rename`] performs
 //!   them and undoes the completed steps if one fails. Remote branches are not renamed.
 //! * **Move** between Current and Old is a status change in the database only
@@ -34,6 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::errors::{io_err, Result, WorkError};
 use crate::services::db::Db;
+use crate::services::env_files::{self, EnvReport};
 use crate::services::git;
 use crate::services::registry::{self, Repository, Roots};
 use crate::services::workspace_plan::validate_segment;
@@ -295,6 +298,8 @@ pub struct CreatedRepo {
     pub project: String,
     pub branch: String,
     pub path: PathBuf,
+    /// What happened to the main repository's local environment files.
+    pub env: EnvReport,
 }
 
 /// Success of [`create`].
@@ -362,6 +367,7 @@ struct Made {
     path: PathBuf,
     branch: String,
     start_sha: String,
+    env: EnvReport,
 }
 
 /// Undo what this run created, newest first. Returns (rolled back names, left-behind paths).
@@ -505,10 +511,14 @@ pub fn create(
                     path: project.worktree.clone(),
                     branch: project.branch.clone(),
                     start_sha: start,
+                    env: EnvReport::default(),
                 });
                 return Err(finish_failure(&made, &project.repo.name, e.to_string()));
             }
         };
+        // local environment files are best effort: problems are reported, never a rollback
+        let env = env_files::propagate(&root, &project.worktree);
+        on(&format!("{}: {}", project.repo.name, env.summary()));
         made.push(Made {
             project: project.repo.name.clone(),
             repo_row: row,
@@ -516,6 +526,7 @@ pub fn create(
             path: project.worktree.clone(),
             branch: project.branch.clone(),
             start_sha: start,
+            env,
         });
     }
     let _ = store::touch_opened(db.conn(), workspace_id);
@@ -528,6 +539,7 @@ pub fn create(
                 project: m.project,
                 branch: m.branch,
                 path: m.path,
+                env: m.env,
             })
             .collect(),
     })

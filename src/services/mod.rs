@@ -25,6 +25,7 @@ pub mod claude_events;
 pub mod claude_runner;
 pub mod clock;
 pub mod db;
+pub mod env_files;
 pub mod git;
 pub mod github;
 pub mod history;

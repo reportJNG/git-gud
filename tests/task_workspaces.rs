@@ -597,3 +597,70 @@ fn paths_with_spaces_and_mixed_separators_work() {
         "no verbatim Windows prefix is stored"
     );
 }
+
+/// Commit and push a `.gitignore` for env files, then write secrets-like files that stay untracked.
+fn with_env_files(fx: &Fixture, name: &str, ignore: bool) {
+    let main = fx.roots.main_dir.join(name);
+    if ignore {
+        fs::write(main.join(".gitignore"), ".env\n.env.*\n!.env.example\n").unwrap();
+        fs::write(main.join(".env.example"), "KEY=\n").unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-q", "-m", "ignore env"]);
+        git(&main, &["push", "-q", "origin", "main"]);
+    }
+    fs::write(main.join(".env"), "KEY=main-value\n").unwrap();
+    fs::write(main.join(".env.local"), "LOCAL=1\n").unwrap();
+    fs::create_dir_all(main.join("apps").join("web")).unwrap();
+}
+
+#[test]
+fn ignored_env_files_are_copied_into_new_worktrees_and_stay_untracked() {
+    let (fx, ids) = five();
+    with_env_files(&fx, "fantasy-api", true);
+    let report = create(&fx, "fdz-71", &ids[..1]);
+    let env = &report.created[0].env;
+    assert_eq!(env.copied, [".env", ".env.local"]);
+    assert!(env.problems.is_empty() && !env.none_found);
+    let wt = fx.roots.working_dir.join("fdz-71").join("fantasy-api");
+    assert_eq!(
+        fs::read_to_string(wt.join(".env")).unwrap(),
+        "KEY=main-value\n"
+    );
+    assert!(
+        wt.join(".env.example").is_file(),
+        "the tracked template comes from Git"
+    );
+    // Git sees nothing to commit, the main repository still has its files
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+    let main = fx.roots.main_dir.join("fantasy-api");
+    assert_eq!(
+        fs::read_to_string(main.join(".env")).unwrap(),
+        "KEY=main-value\n"
+    );
+}
+
+#[test]
+fn env_files_that_git_would_not_ignore_are_not_copied() {
+    let (fx, ids) = five();
+    with_env_files(&fx, "fantasy-api", false);
+    // an uncommitted .gitignore hides them in the main repository only, not in the new worktree
+    let main = fx.roots.main_dir.join("fantasy-api");
+    fs::write(main.join(".gitignore"), ".env*\n").unwrap();
+    let report = create(&fx, "fdz-71", &ids[..1]);
+    let env = &report.created[0].env;
+    assert!(env.copied.is_empty());
+    assert_eq!(env.problems.len(), 2);
+    let wt = fx.roots.working_dir.join("fdz-71").join("fantasy-api");
+    assert!(!wt.join(".env").exists());
+}
+
+#[test]
+fn a_project_without_env_files_is_reported_not_silent() {
+    let (fx, ids) = five();
+    let report = create(&fx, "nrq-71", &ids[3..4]);
+    assert!(report.created[0].env.none_found);
+    assert!(report.created[0]
+        .env
+        .summary()
+        .contains("no local env file"));
+}

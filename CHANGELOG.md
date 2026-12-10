@@ -12,6 +12,9 @@ Built and tested on Windows; Linux was type-checked only; the TUI event loop was
 
 ### Added
 
+- **Environment files in task worktrees**: new worktrees receive the main repository's ignored `.env` / `.env.<suffix>` files (names only in reports, never overwritten, verified ignored by Git), reported per project. New `services/env_files.rs`.
+
+
 - **TUI** (bare `work`): file tree of the current repository, branch and Git status, shortcut legend, repository switcher (`Tab`), Claude task history with a report viewer (`H`), add repository (`A`), help (`?`), and the actions `1` ship, `2` Claude agent, `3` rebase, `4` workspace, `5` Claude Project Setup, `6` dependency sync. Safe terminal restoration, resize handling, redraw on change only, input locked while a job runs.
 - **SQLite** (`~/.work/work.db`, migrations, foreign keys, indexes) as the registry of repositories and the Claude task metadata; `~/.work/config.toml`; `~/.work/reports/`.
 - `work repo add | list | remove | open | info | scan | setup | sync` and `work db`. Removing a repository removes only its registration.
