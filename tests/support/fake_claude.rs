@@ -110,8 +110,17 @@ fn main() {
     let begin = prompt.find("=====BEGIN-WORK-TASK-").map(|i| &prompt[i..]).unwrap_or("");
     let task = begin.split_once('\n').map(|(_, rest)| rest).unwrap_or("");
     let task = task.split("\n=====END-WORK-TASK-").next().unwrap_or("");
+    // Setup and sync tasks carry no `scenario:` line; the repository name ('setup-env', ...) selects.
+    let repo_name = ["Prepare this repository (", "of this repository ("]
+        .iter()
+        .find_map(|p| task.split(p).nth(1))
+        .map(|r| r.split(',').next().unwrap_or("").to_string());
     let scenario = if task.starts_with("You are updating an existing pull request branch") {
         "rebase".to_string()
+    } else if let Some(name) = repo_name.filter(|n| n.starts_with("setup")) {
+        name
+    } else if task.contains("dependency manifests or lockfiles") {
+        "success".to_string()
     } else {
         task.lines()
             .find_map(|l| l.trim().strip_prefix("scenario:").map(|s| s.trim().to_string()))
@@ -142,6 +151,11 @@ fn main() {
             std::process::exit(1);
         }
         "noresult" => init(),
+        "setup-error" => {
+            init();
+            result("setup blew up", true, json!([]));
+            std::process::exit(1);
+        }
         "exit2" => {
             eprintln!("error: unknown option '--bogus'");
             std::process::exit(2);
@@ -160,7 +174,7 @@ fn main() {
             init();
             result(&format!("{}\n\n{BLOCK}", args.join("\n")), false, json!([]));
         }
-        s if s.starts_with("setup") => {
+        s if s.starts_with("setup") && s != "setup-error" => {
             init();
             if s != "setup-noenv" {
                 let dir = cwd.join(".work");
