@@ -37,7 +37,9 @@ use crate::services::db::Db;
 use crate::services::git;
 use crate::services::registry::{self, Repository, Roots};
 use crate::services::workspace_plan::validate_segment;
-use crate::services::workspace_store::{self as store, NewWorkspaceRepo, Status, Workspace, WorkspaceRepo};
+use crate::services::workspace_store::{
+    self as store, NewWorkspaceRepo, Status, Workspace, WorkspaceRepo,
+};
 
 // ───────────────────────────── task names ─────────────────────────────
 
@@ -56,10 +58,15 @@ pub struct TaskName {
 pub fn parse_task_name(input: &str) -> Result<TaskName> {
     let name = input.trim().to_lowercase();
     if name.is_empty() {
-        return Err(WorkError::Invalid("enter a task name such as fdz-71".to_string()));
+        return Err(WorkError::Invalid(
+            "enter a task name such as fdz-71".to_string(),
+        ));
     }
     validate_segment(&name).map_err(|e| WorkError::Invalid(format!("task name {name:?}: {e}")))?;
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
         return Err(WorkError::Invalid(format!(
             "task name {name:?} may only contain letters, digits, '-', '_' and '.'"
         )));
@@ -67,11 +74,20 @@ pub fn parse_task_name(input: &str) -> Result<TaskName> {
     let number = name
         .split(['-', '_'])
         .find(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
-        .ok_or_else(|| WorkError::Invalid(format!("task name {name:?} has no task number (for example fdz-71)")))?;
+        .ok_or_else(|| {
+            WorkError::Invalid(format!(
+                "task name {name:?} has no task number (for example fdz-71)"
+            ))
+        })?;
     if number.len() > 9 {
-        return Err(WorkError::Invalid(format!("the task number {number} is too long")));
+        return Err(WorkError::Invalid(format!(
+            "the task number {number} is too long"
+        )));
     }
-    Ok(TaskName { number: number.to_string(), name })
+    Ok(TaskName {
+        number: number.to_string(),
+        name,
+    })
 }
 
 /// The generated branch name: `<prefix>-<number>`.
@@ -87,13 +103,21 @@ fn default_branch_of(repo: &Repository, root: &Path) -> Option<String> {
     repo.default_branch
         .clone()
         .or_else(|| git::default_branch(root).ok().flatten())
-        .or_else(|| git::status(root).ok().and_then(|s| s.branch().map(str::to_string)))
+        .or_else(|| {
+            git::status(root)
+                .ok()
+                .and_then(|s| s.branch().map(str::to_string))
+        })
 }
 
 /// The remote used for a project (origin, else the first).
 fn remote_of(root: &Path) -> Option<String> {
     let remotes = git::remotes(root).ok()?;
-    remotes.iter().find(|r| r.as_str() == "origin").or_else(|| remotes.first()).cloned()
+    remotes
+        .iter()
+        .find(|r| r.as_str() == "origin")
+        .or_else(|| remotes.first())
+        .cloned()
 }
 
 /// The commit a new task branch starts from: the remote default branch if known (so tasks start
@@ -118,7 +142,12 @@ pub fn dir_name_of(repo: &Repository) -> String {
 
 /// Problems with using `branch` for `repo`: it exists locally, on the remote, or is already used by
 /// another workspace. Empty = free.
-fn branch_problems(db: &Db, repo: &Repository, branch: &str, ignore_workspace: Option<i64>) -> Result<Vec<String>> {
+fn branch_problems(
+    db: &Db,
+    repo: &Repository,
+    branch: &str,
+    ignore_workspace: Option<i64>,
+) -> Result<Vec<String>> {
     let mut problems = Vec::new();
     git::precheck_branch_name(branch).map_err(WorkError::Invalid)?;
     let root = Path::new(&repo.path);
@@ -126,19 +155,32 @@ fn branch_problems(db: &Db, repo: &Repository, branch: &str, ignore_workspace: O
         return Ok(problems);
     }
     if git::ref_exists(root, &format!("refs/heads/{branch}"))? {
-        problems.push(format!("{}: branch {branch} already exists in the main repository", repo.name));
+        problems.push(format!(
+            "{}: branch {branch} already exists in the main repository",
+            repo.name
+        ));
     }
     if let Some(remote) = remote_of(root) {
         if git::ref_exists(root, &format!("refs/remotes/{remote}/{branch}"))? {
-            problems.push(format!("{}: branch {branch} already exists on {remote}", repo.name));
+            problems.push(format!(
+                "{}: branch {branch} already exists on {remote}",
+                repo.name
+            ));
         }
     }
     for ws in store::list_workspaces(db.conn())? {
         if Some(ws.id) == ignore_workspace {
             continue;
         }
-        if ws.repos.iter().any(|r| r.repository_id == Some(repo.id) && r.branch == branch) {
-            problems.push(format!("{}: branch {branch} is already used by workspace {}", repo.name, ws.name));
+        if ws
+            .repos
+            .iter()
+            .any(|r| r.repository_id == Some(repo.id) && r.branch == branch)
+        {
+            problems.push(format!(
+                "{}: branch {branch} is already used by workspace {}",
+                repo.name, ws.name
+            ));
         }
     }
     Ok(problems)
@@ -181,12 +223,17 @@ impl TaskPlan {
 pub fn plan_create(db: &Db, roots: &Roots, input: &str, repo_ids: &[i64]) -> Result<TaskPlan> {
     let task = parse_task_name(input)?;
     if repo_ids.is_empty() {
-        return Err(WorkError::Invalid("select at least one project".to_string()));
+        return Err(WorkError::Invalid(
+            "select at least one project".to_string(),
+        ));
     }
     let folder = roots.working_dir.join(&task.name);
     let mut problems = Vec::new();
     if folder.exists() {
-        problems.push(format!("{} already exists; nothing is overwritten", folder.display()));
+        problems.push(format!(
+            "{} already exists; nothing is overwritten",
+            folder.display()
+        ));
     }
     if store::find_by_name(db.conn(), &task.name)?.is_some() {
         problems.push(format!("a workspace named {} already exists", task.name));
@@ -208,21 +255,38 @@ pub fn plan_create(db: &Db, roots: &Roots, input: &str, repo_ids: &[i64]) -> Res
             problems.push(format!("{}: folder name {dir_name:?}: {e}", repo.name));
             continue;
         }
-        if projects.iter().any(|p| p.dir_name.eq_ignore_ascii_case(&dir_name)) {
-            problems.push(format!("{}: another selected project also uses the folder name {dir_name}", repo.name));
+        if projects
+            .iter()
+            .any(|p| p.dir_name.eq_ignore_ascii_case(&dir_name))
+        {
+            problems.push(format!(
+                "{}: another selected project also uses the folder name {dir_name}",
+                repo.name
+            ));
             continue;
         }
         match branch_problems(db, &repo, &branch, None) {
             Ok(found) => problems.extend(found),
             Err(e) => problems.push(format!("{}: {e}", repo.name)),
         }
-        let main_exists = Path::new(&repo.path).is_dir() && git::repo_info(Path::new(&repo.path)).is_ok();
-        projects.push(ProjectPlan { worktree: folder.join(&dir_name), main_exists, repo, branch, dir_name });
+        let main_exists =
+            Path::new(&repo.path).is_dir() && git::repo_info(Path::new(&repo.path)).is_ok();
+        projects.push(ProjectPlan {
+            worktree: folder.join(&dir_name),
+            main_exists,
+            repo,
+            branch,
+            dir_name,
+        });
     }
     if !problems.is_empty() {
         return Err(WorkError::Invalid(problems.join("\n")));
     }
-    Ok(TaskPlan { task, folder, projects })
+    Ok(TaskPlan {
+        task,
+        folder,
+        projects,
+    })
 }
 
 /// One worktree made by [`create`].
@@ -257,15 +321,35 @@ pub struct CreateFailure {
 
 impl std::fmt::Display for CreateFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Creating the workspace failed at {}: {}.", self.failed, self.reason)?;
+        write!(
+            f,
+            "Creating the workspace failed at {}: {}.",
+            self.failed, self.reason
+        )?;
         if self.created_before.is_empty() {
             write!(f, " Nothing had been created.")?;
         } else {
-            write!(f, " Created before the failure: {}.", self.created_before.join(", "))?;
-            write!(f, " Rolled back: {}.", if self.rolled_back.is_empty() { "nothing".to_string() } else { self.rolled_back.join(", ") })?;
+            write!(
+                f,
+                " Created before the failure: {}.",
+                self.created_before.join(", ")
+            )?;
+            write!(
+                f,
+                " Rolled back: {}.",
+                if self.rolled_back.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    self.rolled_back.join(", ")
+                }
+            )?;
         }
         if !self.left_behind.is_empty() {
-            write!(f, " Left in place (remove by hand after checking): {}.", self.left_behind.join(", "))?;
+            write!(
+                f,
+                " Left in place (remove by hand after checking): {}.",
+                self.left_behind.join(", ")
+            )?;
         }
         Ok(())
     }
@@ -324,23 +408,30 @@ pub fn create(
         left_behind: Vec::new(),
     };
     if let Some(p) = plan.missing_main().first() {
-        return Err(fail(&p.repo.name, "its main repository is missing; initialise it first".to_string()));
+        return Err(fail(
+            &p.repo.name,
+            "its main repository is missing; initialise it first".to_string(),
+        ));
     }
     // the workspace folder must be new: never reuse or overwrite an existing one
     if plan.folder.exists() {
-        return Err(fail("the workspace folder", format!("{} already exists", plan.folder.display())));
+        return Err(fail(
+            "the workspace folder",
+            format!("{} already exists", plan.folder.display()),
+        ));
     }
     if let Some(parent) = plan.folder.parent() {
         fs::create_dir_all(parent).map_err(|e| fail("the working directory", e.to_string()))?;
     }
     fs::create_dir(&plan.folder).map_err(|e| fail("the workspace folder", e.to_string()))?;
-    let workspace_id = match store::insert_workspace(db.conn(), &plan.task.name, &plan.folder.to_string_lossy()) {
-        Ok(id) => id,
-        Err(e) => {
-            let _ = fs::remove_dir(&plan.folder);
-            return Err(fail("the database", e.to_string()));
-        }
-    };
+    let workspace_id =
+        match store::insert_workspace(db.conn(), &plan.task.name, &plan.folder.to_string_lossy()) {
+            Ok(id) => id,
+            Err(e) => {
+                let _ = fs::remove_dir(&plan.folder);
+                return Err(fail("the database", e.to_string()));
+            }
+        };
 
     let mut made: Vec<Made> = Vec::new();
     let finish_failure = |made: &[Made], failed: &str, reason: String| -> CreateFailure {
@@ -362,20 +453,34 @@ pub fn create(
 
     for project in &plan.projects {
         if cancel.load(Ordering::SeqCst) {
-            return Err(finish_failure(&made, "interrupted", "the run was cancelled".to_string()));
+            return Err(finish_failure(
+                &made,
+                "interrupted",
+                "the run was cancelled".to_string(),
+            ));
         }
-        on(&format!("{}: creating worktree on branch {}", project.repo.name, project.branch));
+        on(&format!(
+            "{}: creating worktree on branch {}",
+            project.repo.name, project.branch
+        ));
         let root = PathBuf::from(&project.repo.path);
         let start = match start_point(&project.repo, &root) {
             Ok(s) => s,
             Err(e) => return Err(finish_failure(&made, &project.repo.name, e.to_string())),
         };
-        let out = match git::worktree_add_new_branch(&root, &project.worktree, &project.branch, &start) {
-            Ok(o) => o,
-            Err(e) => return Err(finish_failure(&made, &project.repo.name, e.to_string())),
-        };
+        let out =
+            match git::worktree_add_new_branch(&root, &project.worktree, &project.branch, &start) {
+                Ok(o) => o,
+                Err(e) => return Err(finish_failure(&made, &project.repo.name, e.to_string())),
+            };
         if !out.success() {
-            let why = out.stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("git worktree add failed").to_string();
+            let why = out
+                .stderr
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("git worktree add failed")
+                .to_string();
             return Err(finish_failure(&made, &project.repo.name, why));
         }
         let row = store::add_repo(
@@ -419,7 +524,11 @@ pub fn create(
         folder: plan.folder.clone(),
         created: made
             .into_iter()
-            .map(|m| CreatedRepo { project: m.project, branch: m.branch, path: m.path })
+            .map(|m| CreatedRepo {
+                project: m.project,
+                branch: m.branch,
+                path: m.path,
+            })
             .collect(),
     })
 }
@@ -448,9 +557,18 @@ pub fn inspect(db: &Db, ws: &Workspace) -> Vec<RepoState> {
         .map(|r| {
             let path = PathBuf::from(&r.path);
             let exists = path.is_dir();
-            let changes = exists.then(|| git::status(&path).map(|s| s.entries.len()).ok()).flatten();
+            let changes = exists
+                .then(|| git::status(&path).map(|s| s.entries.len()).ok())
+                .flatten();
             let unmerged = unmerged_commits(db, r);
-            RepoState { project: r.project_name.clone(), path, branch: r.branch.clone(), exists, changes, unmerged }
+            RepoState {
+                project: r.project_name.clone(),
+                path,
+                branch: r.branch.clone(),
+                exists,
+                changes,
+                unmerged,
+            }
         })
         .collect()
 }
@@ -464,7 +582,10 @@ fn unmerged_commits(db: &Db, r: &WorkspaceRepo) -> Option<u64> {
     }
     let default = default_branch_of(&repo, root)?;
     let base = match remote_of(root) {
-        Some(remote) if git::ref_exists(root, &format!("refs/remotes/{remote}/{default}")).unwrap_or(false) => {
+        Some(remote)
+            if git::ref_exists(root, &format!("refs/remotes/{remote}/{default}"))
+                .unwrap_or(false) =>
+        {
             format!("refs/remotes/{remote}/{default}")
         }
         _ => format!("refs/heads/{default}"),
@@ -473,7 +594,9 @@ fn unmerged_commits(db: &Db, r: &WorkspaceRepo) -> Option<u64> {
     if !git::ref_exists(root, &branch_ref).ok()? {
         return None;
     }
-    git::ahead_behind(root, &branch_ref, &base).ok().map(|(ahead, _)| ahead)
+    git::ahead_behind(root, &branch_ref, &base)
+        .ok()
+        .map(|(ahead, _)| ahead)
 }
 
 // ───────────────────────────── rename ─────────────────────────────
@@ -504,11 +627,23 @@ pub struct RenamePlan {
 impl RenamePlan {
     /// Human-readable preview, one line per change.
     pub fn preview(&self) -> Vec<String> {
-        let mut lines = vec![format!("folder  {} → {}", self.old_folder.display(), self.new_folder.display())];
+        let mut lines = vec![format!(
+            "folder  {} → {}",
+            self.old_folder.display(),
+            self.new_folder.display()
+        )];
         for s in &self.steps {
-            lines.push(format!("{}: worktree {} → {}", s.project, s.old_path.display(), s.new_path.display()));
+            lines.push(format!(
+                "{}: worktree {} → {}",
+                s.project,
+                s.old_path.display(),
+                s.new_path.display()
+            ));
             if s.old_branch != s.new_branch {
-                lines.push(format!("{}: branch {} → {} (remote branches are not renamed)", s.project, s.old_branch, s.new_branch));
+                lines.push(format!(
+                    "{}: branch {} → {} (remote branches are not renamed)",
+                    s.project, s.old_branch, s.new_branch
+                ));
             } else {
                 lines.push(format!("{}: branch {} stays", s.project, s.old_branch));
             }
@@ -521,7 +656,11 @@ impl RenamePlan {
 /// registered with a prefix.
 fn prefix_of_branch(branch: &str) -> String {
     match branch.rsplit_once('-') {
-        Some((prefix, number)) if number.chars().all(|c| c.is_ascii_digit()) && !prefix.is_empty() => prefix.to_string(),
+        Some((prefix, number))
+            if number.chars().all(|c| c.is_ascii_digit()) && !prefix.is_empty() =>
+        {
+            prefix.to_string()
+        }
         _ => branch.to_string(),
     }
 }
@@ -533,27 +672,42 @@ pub fn plan_rename(db: &Db, roots: &Roots, workspace_id: i64, input: &str) -> Re
         .ok_or_else(|| WorkError::Invalid("that workspace no longer exists".to_string()))?;
     let new = parse_task_name(input)?;
     if new.name == ws.name {
-        return Err(WorkError::Invalid("the new name is the same as the current one".to_string()));
+        return Err(WorkError::Invalid(
+            "the new name is the same as the current one".to_string(),
+        ));
     }
     let old_folder = PathBuf::from(&ws.path);
     let new_folder = roots.working_dir.join(&new.name);
     let mut problems = Vec::new();
     if new_folder.exists() {
-        problems.push(format!("{} already exists; nothing is overwritten", new_folder.display()));
+        problems.push(format!(
+            "{} already exists; nothing is overwritten",
+            new_folder.display()
+        ));
     }
     if store::find_by_name(db.conn(), &new.name)?.is_some() {
         problems.push(format!("a workspace named {} already exists", new.name));
     }
     let mut steps = Vec::new();
     for r in &ws.repos {
-        let repo = match r.repository_id.map(|id| registry::get_repository(db.conn(), id)).transpose()? {
+        let repo = match r
+            .repository_id
+            .map(|id| registry::get_repository(db.conn(), id))
+            .transpose()?
+        {
             Some(Some(repo)) => repo,
             _ => {
-                problems.push(format!("{}: the project is no longer registered, so its branch cannot be checked", r.project_name));
+                problems.push(format!(
+                    "{}: the project is no longer registered, so its branch cannot be checked",
+                    r.project_name
+                ));
                 continue;
             }
         };
-        let prefix = repo.branch_prefix.clone().unwrap_or_else(|| prefix_of_branch(&r.branch));
+        let prefix = repo
+            .branch_prefix
+            .clone()
+            .unwrap_or_else(|| prefix_of_branch(&r.branch));
         let new_branch = branch_for(&prefix, &new.number);
         if new_branch != r.branch {
             match branch_problems(db, &repo, &new_branch, Some(ws.id)) {
@@ -562,7 +716,10 @@ pub fn plan_rename(db: &Db, roots: &Roots, workspace_id: i64, input: &str) -> Re
             }
         }
         if !Path::new(&r.path).is_dir() {
-            problems.push(format!("{}: the worktree {} is missing", r.project_name, r.path));
+            problems.push(format!(
+                "{}: the worktree {} is missing",
+                r.project_name, r.path
+            ));
         }
         steps.push(RenameStep {
             repo_row: r.id,
@@ -577,27 +734,46 @@ pub fn plan_rename(db: &Db, roots: &Roots, workspace_id: i64, input: &str) -> Re
     if !problems.is_empty() {
         return Err(WorkError::Invalid(problems.join("\n")));
     }
-    Ok(RenamePlan { workspace_id, old_name: ws.name, new, old_folder, new_folder, steps })
+    Ok(RenamePlan {
+        workspace_id,
+        old_name: ws.name,
+        new,
+        old_folder,
+        new_folder,
+        steps,
+    })
 }
 
 /// Perform a confirmed rename. On failure the completed steps are undone (best effort) and the
 /// error says what state things are in. Returns the notes to show on success.
 pub fn rename(db: &Db, plan: &RenamePlan) -> Result<Vec<String>> {
     if plan.new_folder.exists() {
-        return Err(WorkError::Precondition(format!("{} already exists; nothing was changed", plan.new_folder.display())));
+        return Err(WorkError::Precondition(format!(
+            "{} already exists; nothing was changed",
+            plan.new_folder.display()
+        )));
     }
-    fs::create_dir_all(&plan.new_folder).map_err(io_err(format!("creating {}", plan.new_folder.display())))?;
+    fs::create_dir_all(&plan.new_folder)
+        .map_err(io_err(format!("creating {}", plan.new_folder.display())))?;
     let mut done: Vec<&RenameStep> = Vec::new();
     let undo = |done: &[&RenameStep]| -> Vec<String> {
         let mut left = Vec::new();
         for s in done.iter().rev() {
-            if !matches!(git::worktree_move(&s.main_root, &s.new_path, &s.old_path), Ok(o) if o.success()) {
-                left.push(format!("{} is still at {}", s.project, s.new_path.display()));
+            if !matches!(git::worktree_move(&s.main_root, &s.new_path, &s.old_path), Ok(o) if o.success())
+            {
+                left.push(format!(
+                    "{} is still at {}",
+                    s.project,
+                    s.new_path.display()
+                ));
             }
             if s.old_branch != s.new_branch
                 && !matches!(git::branch_rename(&s.main_root, &s.new_branch, &s.old_branch), Ok(o) if o.success())
             {
-                left.push(format!("{}: branch is still called {}", s.project, s.new_branch));
+                left.push(format!(
+                    "{}: branch is still called {}",
+                    s.project, s.new_branch
+                ));
             }
         }
         if left.is_empty() {
@@ -621,7 +797,8 @@ pub fn rename(db: &Db, plan: &RenamePlan) -> Result<Vec<String>> {
                 Ok(o) => {
                     failure = Some(o.stderr);
                     if renamed_branch {
-                        let _ = git::branch_rename(&step.main_root, &step.new_branch, &step.old_branch);
+                        let _ =
+                            git::branch_rename(&step.main_root, &step.new_branch, &step.old_branch);
                     }
                 }
                 Err(e) => failure = Some(e.to_string()),
@@ -641,14 +818,30 @@ pub fn rename(db: &Db, plan: &RenamePlan) -> Result<Vec<String>> {
     }
     let mut notes = Vec::new();
     if fs::remove_dir(&plan.old_folder).is_err() && plan.old_folder.exists() {
-        notes.push(format!("{} still holds other files and was left in place", plan.old_folder.display()));
+        notes.push(format!(
+            "{} still holds other files and was left in place",
+            plan.old_folder.display()
+        ));
     }
-    store::rename_workspace(db.conn(), plan.workspace_id, &plan.new.name, &plan.new_folder.to_string_lossy())?;
+    store::rename_workspace(
+        db.conn(),
+        plan.workspace_id,
+        &plan.new.name,
+        &plan.new_folder.to_string_lossy(),
+    )?;
     for s in &plan.steps {
-        store::update_repo(db.conn(), s.repo_row, &s.new_path.to_string_lossy(), &s.new_branch)?;
+        store::update_repo(
+            db.conn(),
+            s.repo_row,
+            &s.new_path.to_string_lossy(),
+            &s.new_branch,
+        )?;
     }
     if plan.steps.iter().any(|s| s.old_branch != s.new_branch) {
-        notes.push("remote branches were not renamed; push the new branch names when you are ready".to_string());
+        notes.push(
+            "remote branches were not renamed; push the new branch names when you are ready"
+                .to_string(),
+        );
     }
     Ok(notes)
 }
@@ -678,17 +871,38 @@ pub fn plan_remove(db: &Db, workspace_id: i64) -> Result<RemovePlan> {
         if s.exists {
             match s.changes {
                 Some(0) => {}
-                Some(n) => blockers.push(format!("{}: {n} changed or untracked path(s) in {}", s.project, s.path.display())),
-                None => blockers.push(format!("{}: the state of {} could not be read", s.project, s.path.display())),
+                Some(n) => blockers.push(format!(
+                    "{}: {n} changed or untracked path(s) in {}",
+                    s.project,
+                    s.path.display()
+                )),
+                None => blockers.push(format!(
+                    "{}: the state of {} could not be read",
+                    s.project,
+                    s.path.display()
+                )),
             }
         }
         if s.unmerged.unwrap_or(0) > 0 {
-            kept.push(format!("{}: branch {} has {} commit(s) not in the base and will be kept", s.project, s.branch, s.unmerged.unwrap_or(0)));
+            kept.push(format!(
+                "{}: branch {} has {} commit(s) not in the base and will be kept",
+                s.project,
+                s.branch,
+                s.unmerged.unwrap_or(0)
+            ));
         } else if s.unmerged.is_none() && s.exists {
-            kept.push(format!("{}: whether branch {} is merged could not be told; it will be kept", s.project, s.branch));
+            kept.push(format!(
+                "{}: whether branch {} is merged could not be told; it will be kept",
+                s.project, s.branch
+            ));
         }
     }
-    Ok(RemovePlan { workspace, states, blockers, kept })
+    Ok(RemovePlan {
+        workspace,
+        states,
+        blockers,
+        kept,
+    })
 }
 
 /// Remove a workspace that [`plan_remove`] cleared. Returns one line per thing done or kept.
@@ -727,13 +941,21 @@ pub fn remove(db: &Db, plan: &RemovePlan) -> Result<Vec<String>> {
         }
         if let Some(root) = &main_root {
             if state.unmerged == Some(0) {
-                if let Ok(Some(tip)) = git::rev_parse_opt(root, &format!("refs/heads/{}", repo_row.branch)) {
+                if let Ok(Some(tip)) =
+                    git::rev_parse_opt(root, &format!("refs/heads/{}", repo_row.branch))
+                {
                     if git::delete_branch_if_at(root, &repo_row.branch, &tip).unwrap_or(false) {
-                        notes.push(format!("deleted the merged branch {} of {}", repo_row.branch, state.project));
+                        notes.push(format!(
+                            "deleted the merged branch {} of {}",
+                            repo_row.branch, state.project
+                        ));
                     }
                 }
             } else {
-                notes.push(format!("kept branch {} of {} (not merged)", repo_row.branch, state.project));
+                notes.push(format!(
+                    "kept branch {} of {} (not merged)",
+                    repo_row.branch, state.project
+                ));
             }
         }
         store::delete_repo(db.conn(), repo_row.id)?;
@@ -743,7 +965,10 @@ pub fn remove(db: &Db, plan: &RemovePlan) -> Result<Vec<String>> {
         if fs::remove_dir(&folder).is_ok() {
             notes.push(format!("removed the folder {}", folder.display()));
         } else {
-            notes.push(format!("{} still holds other files and was left in place", folder.display()));
+            notes.push(format!(
+                "{} still holds other files and was left in place",
+                folder.display()
+            ));
         }
     }
     store::delete_workspace(db.conn(), plan.workspace.id)?;
@@ -774,10 +999,23 @@ mod tests {
 
     #[test]
     fn unusable_task_names_are_rejected_with_a_reason() {
-        for bad in ["", "   ", "fdz", "fdz-", "../etc-1", "a/b-1", "con-1x/", "fdz 71", "fdz-1234567890123"] {
+        for bad in [
+            "",
+            "   ",
+            "fdz",
+            "fdz-",
+            "../etc-1",
+            "a/b-1",
+            "con-1x/",
+            "fdz 71",
+            "fdz-1234567890123",
+        ] {
             assert!(parse_task_name(bad).is_err(), "{bad:?}");
         }
-        assert!(parse_task_name("fdz").unwrap_err().to_string().contains("task number"));
+        assert!(parse_task_name("fdz")
+            .unwrap_err()
+            .to_string()
+            .contains("task number"));
     }
 
     #[test]
@@ -801,7 +1039,11 @@ mod tests {
         assert!(text.contains("failed at Al Hirak: boom"));
         assert!(text.contains("Created before the failure: Fantasy API"));
         assert!(text.contains("Rolled back: Fantasy API"));
-        let none = CreateFailure { created_before: vec![], rolled_back: vec![], ..f };
+        let none = CreateFailure {
+            created_before: vec![],
+            rolled_back: vec![],
+            ..f
+        };
         assert!(none.to_string().contains("Nothing had been created"));
     }
 }

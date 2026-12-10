@@ -240,7 +240,10 @@ pub fn run(args: &ShipArgs, cfg: &Config, cwd: &Path, prompter: &mut dyn Prompte
     }
     ui::ok(&format!("Pushed to {remote}/{target}"));
     ui::blank();
-    ui::info(&format!("Done: {remote}/{target} ({})", git::short_sha(&head)));
+    ui::info(&format!(
+        "Done: {remote}/{target} ({})",
+        git::short_sha(&head)
+    ));
     Ok(0)
 }
 
@@ -261,10 +264,7 @@ fn first_line(message: &str) -> &str {
 /// `main`, `master`, the configured base branch and the detected base branch are never shipped
 /// from directly.
 pub fn is_base_branch(branch: &str, configured: Option<&str>, detected: Option<&str>) -> bool {
-    branch == "main"
-        || branch == "master"
-        || configured == Some(branch)
-        || detected == Some(branch)
+    branch == "main" || branch == "master" || configured == Some(branch) || detected == Some(branch)
 }
 
 /// Print the change preview (at most [`PREVIEW_LIMIT`] entries) and warn when something is
@@ -278,7 +278,10 @@ fn print_changes(st: &Status) {
         }
     }
     if st.entries.len() > PREVIEW_LIMIT {
-        ui::info(&format!("  ... and {} more", st.entries.len() - PREVIEW_LIMIT));
+        ui::info(&format!(
+            "  ... and {} more",
+            st.entries.len() - PREVIEW_LIMIT
+        ));
     }
     if st.entries.iter().any(|e| e.is_staged()) {
         ui::warn("Some changes are already staged; they will be part of this commit.");
@@ -327,13 +330,19 @@ fn check_new_branch(
         return Ok(Err(problem));
     }
     if !git::check_ref_format_branch(root, name)? {
-        return Ok(Err(format!("Git does not accept {name:?} as a branch name")));
+        return Ok(Err(format!(
+            "Git does not accept {name:?} as a branch name"
+        )));
     }
     if git::ref_exists(root, &format!("refs/heads/{name}"))? {
-        return Ok(Err(format!("a branch named {name:?} already exists locally")));
+        return Ok(Err(format!(
+            "a branch named {name:?} already exists locally"
+        )));
     }
     if git::ref_exists(root, &format!("refs/remotes/{remote}/{name}"))? {
-        return Ok(Err(format!("a branch named {name:?} already exists on {remote}")));
+        return Ok(Err(format!(
+            "a branch named {name:?} already exists on {remote}"
+        )));
     }
     match git::remote_branch_exists(root, remote, name)? {
         RemoteBranchCheck::Exists => Ok(Err(format!(
@@ -397,11 +406,23 @@ pub fn suspicious_paths(paths: &[String]) -> Vec<(String, &'static str)> {
             && !name.ends_with(".pub")
         {
             Some("looks like a private SSH key")
-        } else if name.contains("credential") || name.contains("secret") || name == ".npmrc" || name == ".pypirc" {
+        } else if name.contains("credential")
+            || name.contains("secret")
+            || name == ".npmrc"
+            || name == ".pypirc"
+        {
             Some("may contain secrets")
-        } else if ["node_modules", "target", "dist", "build", "__pycache__", ".venv", "venv"]
-            .iter()
-            .any(|d| in_dir(d))
+        } else if [
+            "node_modules",
+            "target",
+            "dist",
+            "build",
+            "__pycache__",
+            ".venv",
+            "venv",
+        ]
+        .iter()
+        .any(|d| in_dir(d))
         {
             Some("looks generated")
         } else if name.ends_with(".log") || name == ".ds_store" || name == "thumbs.db" {
@@ -446,7 +467,10 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let flagged: Vec<String> = suspicious_paths(&paths).into_iter().map(|(p, _)| p).collect();
+        let flagged: Vec<String> = suspicious_paths(&paths)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
         assert!(flagged.contains(&".env".to_string()));
         assert!(flagged.contains(&"config/.env.production".to_string()));
         assert!(!flagged.contains(&".env.example".to_string()));

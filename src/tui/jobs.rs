@@ -48,7 +48,14 @@ pub struct Outcome {
 
 impl Outcome {
     fn failure(title: &str, message: String) -> Outcome {
-        Outcome { title: title.to_string(), ok: false, lines: vec![message], report: None, note: None, quiet: false }
+        Outcome {
+            title: title.to_string(),
+            ok: false,
+            lines: vec![message],
+            report: None,
+            note: None,
+            quiet: false,
+        }
     }
 }
 
@@ -82,7 +89,11 @@ pub fn spawn(spec: JobSpec, ctx: JobContext) -> Job {
         let outcome = run(spec, &ctx, &flag, &tx);
         let _ = tx.send(JobMsg::Done(outcome));
     });
-    Job { rx, cancel, _handle: handle }
+    Job {
+        rx,
+        cancel,
+        _handle: handle,
+    }
 }
 
 fn say(tx: &Sender<JobMsg>, line: impl Into<String>) {
@@ -92,10 +103,15 @@ fn say(tx: &Sender<JobMsg>, line: impl Into<String>) {
 /// One progress event as a single line.
 pub fn progress_line(p: &Progress) -> Option<String> {
     match p {
-        Progress::Started { task_id, report } => Some(format!("Task #{task_id} · report: {}", report.display())),
+        Progress::Started { task_id, report } => {
+            Some(format!("Task #{task_id} · report: {}", report.display()))
+        }
         Progress::Note(n) => Some(format!("! {n}")),
         Progress::Model(m) => Some(format!("model in use: {m}")),
-        Progress::Text(t) => t.lines().find(|l| !l.trim().is_empty()).map(|l| format!("  {l}")),
+        Progress::Text(t) => t
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| format!("  {l}")),
         Progress::Tool(t) => Some(format!("  · {t}")),
     }
 }
@@ -111,13 +127,24 @@ fn run(spec: JobSpec, ctx: &JobContext, cancel: &Arc<AtomicBool>, tx: &Sender<Jo
         JobSpec::Sync { repo_id } => run_sync(repo_id, ctx, &db, cancel, tx),
         JobSpec::Startup => run_main_repos(ctx, &db, cancel, tx, true),
         JobSpec::UpdateMain => run_main_repos(ctx, &db, cancel, tx, false),
-        JobSpec::CreateWorkspace { name, ids, init_missing } => run_create(&name, &ids, init_missing, ctx, &db, cancel, tx),
+        JobSpec::CreateWorkspace {
+            name,
+            ids,
+            init_missing,
+        } => run_create(&name, &ids, init_missing, ctx, &db, cancel, tx),
         JobSpec::RenameWorkspace(plan) => match tw::rename(&db, &plan) {
             Ok(notes) => {
                 let mut lines = vec![format!("Renamed {} → {}", plan.old_name, plan.new.name)];
                 lines.extend(plan.preview());
                 lines.extend(notes);
-                Outcome { title: "Rename workspace".into(), ok: true, lines, report: None, note: None, quiet: false }
+                Outcome {
+                    title: "Rename workspace".into(),
+                    ok: true,
+                    lines,
+                    report: None,
+                    note: None,
+                    quiet: false,
+                }
             }
             Err(e) => Outcome::failure("Rename workspace", e.to_string()),
         },
@@ -125,18 +152,35 @@ fn run(spec: JobSpec, ctx: &JobContext, cancel: &Arc<AtomicBool>, tx: &Sender<Jo
             Ok(notes) => {
                 let mut lines = vec![format!("Removed workspace {}", plan.workspace.name)];
                 lines.extend(notes);
-                Outcome { title: "Remove workspace".into(), ok: true, lines, report: None, note: None, quiet: false }
+                Outcome {
+                    title: "Remove workspace".into(),
+                    ok: true,
+                    lines,
+                    report: None,
+                    note: None,
+                    quiet: false,
+                }
             }
             Err(e) => Outcome::failure("Remove workspace", e.to_string()),
         },
     }
 }
 
-fn run_agent(prompt: String, ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>, tx: &Sender<JobMsg>) -> Outcome {
+fn run_agent(
+    prompt: String,
+    ctx: &JobContext,
+    db: &Db,
+    cancel: &Arc<AtomicBool>,
+    tx: &Sender<JobMsg>,
+) -> Outcome {
     let Some(repo) = &ctx.repo else {
         return Outcome::failure("Claude task", "no repository is selected".to_string());
     };
-    let repo_ref = RepoRef { id: Some(repo.id), name: repo.name.clone(), path: PathBuf::from(&repo.path) };
+    let repo_ref = RepoRef {
+        id: Some(repo.id),
+        name: repo.name.clone(),
+        path: PathBuf::from(&repo.path),
+    };
     let result = agent::execute(prompt, repo_ref, &ctx.cfg, db, cancel.clone(), &mut |p| {
         if let Some(line) = progress_line(&p) {
             say(tx, line);
@@ -150,44 +194,87 @@ fn run_agent(prompt: String, ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>
             lines.extend(report.summary.ar.iter().map(|b| format!("  - {b}")));
             lines.push(String::new());
             lines.push(format!("Report: {}", report.report_path.display()));
-            Outcome { title: "Claude task".into(), ok: report.state == RunState::Completed, lines, report: Some(report.report_path), note: None, quiet: false }
+            Outcome {
+                title: "Claude task".into(),
+                ok: report.state == RunState::Completed,
+                lines,
+                report: Some(report.report_path),
+                note: None,
+                quiet: false,
+            }
         }
         Err(e) => Outcome::failure("Claude task", e.to_string()),
     }
 }
 
 fn run_setup(ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>, tx: &Sender<JobMsg>) -> Outcome {
-    let result = project_setup::run_all(&ctx.cfg, db, None, cancel.clone(), &mut |event| match event {
-        project_setup::SetupEvent::Repo { index, total, name } => say(tx, format!("[{index}/{total}] {name}")),
-        project_setup::SetupEvent::Cloning { name } => say(tx, format!("  cloning {name}")),
-        project_setup::SetupEvent::Claude(p) => {
-            if let Some(line) = progress_line(&p) {
-                say(tx, line);
+    let result = project_setup::run_all(
+        &ctx.cfg,
+        db,
+        None,
+        cancel.clone(),
+        &mut |event| match event {
+            project_setup::SetupEvent::Repo { index, total, name } => {
+                say(tx, format!("[{index}/{total}] {name}"))
             }
-        }
-        project_setup::SetupEvent::Finished(o) => say(tx, format!("  → {}: {}", o.status, o.note)),
-    });
+            project_setup::SetupEvent::Cloning { name } => say(tx, format!("  cloning {name}")),
+            project_setup::SetupEvent::Claude(p) => {
+                if let Some(line) = progress_line(&p) {
+                    say(tx, line);
+                }
+            }
+            project_setup::SetupEvent::Finished(o) => {
+                say(tx, format!("  → {}: {}", o.status, o.note))
+            }
+        },
+    );
     match result {
         Ok(outcomes) => {
             let done = outcomes.iter().filter(|o| o.status == "completed").count();
-            let mut lines = vec![format!("{done} of {} repositories completed.", outcomes.len()), String::new()];
+            let mut lines = vec![
+                format!("{done} of {} repositories completed.", outcomes.len()),
+                String::new(),
+            ];
             for o in &outcomes {
-                lines.push(format!("{:<11} {}{}", o.status, o.name, if o.cloned { " (cloned)" } else { "" }));
+                lines.push(format!(
+                    "{:<11} {}{}",
+                    o.status,
+                    o.name,
+                    if o.cloned { " (cloned)" } else { "" }
+                ));
                 lines.push(format!("            {}", o.note));
                 if let Some(r) = &o.report {
                     lines.push(format!("            {}", r.display()));
                 }
             }
-            Outcome { title: "Claude Project Setup".into(), ok: done == outcomes.len(), lines, report: None, note: None, quiet: false }
+            Outcome {
+                title: "Claude Project Setup".into(),
+                ok: done == outcomes.len(),
+                lines,
+                report: None,
+                note: None,
+                quiet: false,
+            }
         }
         Err(e) => Outcome::failure("Claude Project Setup", e.to_string()),
     }
 }
 
-fn run_sync(repo_id: i64, ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>, tx: &Sender<JobMsg>) -> Outcome {
+fn run_sync(
+    repo_id: i64,
+    ctx: &JobContext,
+    db: &Db,
+    cancel: &Arc<AtomicBool>,
+    tx: &Sender<JobMsg>,
+) -> Outcome {
     let repo = match registry::get_repository(db.conn(), repo_id) {
         Ok(Some(r)) => r,
-        Ok(None) => return Outcome::failure("Dependency sync", "that repository is no longer registered".to_string()),
+        Ok(None) => {
+            return Outcome::failure(
+                "Dependency sync",
+                "that repository is no longer registered".to_string(),
+            )
+        }
         Err(e) => return Outcome::failure("Dependency sync", e.to_string()),
     };
     match project_setup::sync_one(&ctx.cfg, db, &repo, cancel.clone(), &mut |p| {
@@ -199,7 +286,14 @@ fn run_sync(repo_id: i64, ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>, t
             let mut lines = vec![report.reason.clone(), String::new()];
             lines.extend(report.summary.en.iter().map(|b| format!("  - {b}")));
             lines.extend(report.summary.ar.iter().map(|b| format!("  - {b}")));
-            Outcome { title: "Dependency sync".into(), ok: report.state == RunState::Completed, lines, report: Some(report.report_path), note: None, quiet: false }
+            Outcome {
+                title: "Dependency sync".into(),
+                ok: report.state == RunState::Completed,
+                lines,
+                report: Some(report.report_path),
+                note: None,
+                quiet: false,
+            }
         }
         Err(e) => Outcome::failure("Dependency sync", e.to_string()),
     }
@@ -207,8 +301,18 @@ fn run_sync(repo_id: i64, ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>, t
 
 /// Startup (`init` = true: also create directories, register and clone) or manual update of the
 /// main repositories. A failing repository never stops the others; cancelling stops between them.
-fn run_main_repos(ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>, tx: &Sender<JobMsg>, init: bool) -> Outcome {
-    let title = if init { "Main repositories" } else { "Updating main repositories" };
+fn run_main_repos(
+    ctx: &JobContext,
+    db: &Db,
+    cancel: &Arc<AtomicBool>,
+    tx: &Sender<JobMsg>,
+    init: bool,
+) -> Outcome {
+    let title = if init {
+        "Main repositories"
+    } else {
+        "Updating main repositories"
+    };
     let mut lines = Vec::new();
     let (mut updated, mut skipped, mut failed, mut cloned) = (0, 0, 0, 0);
     if init {
@@ -218,7 +322,10 @@ fn run_main_repos(ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>, tx: &Send
         match main_repos::discover(db, &ctx.roots) {
             Ok(found) => {
                 for r in found {
-                    lines.push(format!("registered {} (found in the main directory)", r.name));
+                    lines.push(format!(
+                        "registered {} (found in the main directory)",
+                        r.name
+                    ));
                 }
             }
             Err(e) => lines.push(format!("! discovery failed: {e}")),
@@ -285,13 +392,30 @@ fn run_main_repos(ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>, tx: &Send
             }
         }
     }
-    let note = format!("Main repositories: {updated} updated, {cloned} cloned, {skipped} skipped, {failed} failed");
+    let note = format!(
+        "Main repositories: {updated} updated, {cloned} cloned, {skipped} skipped, {failed} failed"
+    );
     lines.insert(0, note.clone());
     let attention = failed > 0 || skipped > 0;
-    Outcome { title: title.into(), ok: failed == 0, lines, report: None, note: Some(note), quiet: !attention }
+    Outcome {
+        title: title.into(),
+        ok: failed == 0,
+        lines,
+        report: None,
+        note: Some(note),
+        quiet: !attention,
+    }
 }
 
-fn run_create(name: &str, ids: &[i64], init_missing: bool, ctx: &JobContext, db: &Db, cancel: &Arc<AtomicBool>, tx: &Sender<JobMsg>) -> Outcome {
+fn run_create(
+    name: &str,
+    ids: &[i64],
+    init_missing: bool,
+    ctx: &JobContext,
+    db: &Db,
+    cancel: &Arc<AtomicBool>,
+    tx: &Sender<JobMsg>,
+) -> Outcome {
     let title = format!("Create {name}");
     let mut plan = match tw::plan_create(db, &ctx.roots, name, ids) {
         Ok(p) => p,
@@ -299,7 +423,10 @@ fn run_create(name: &str, ids: &[i64], init_missing: bool, ctx: &JobContext, db:
     };
     if !plan.missing_main().is_empty() {
         if !init_missing {
-            return Outcome::failure(&title, "a main repository is missing; initialise it first".to_string());
+            return Outcome::failure(
+                &title,
+                "a main repository is missing; initialise it first".to_string(),
+            );
         }
         let missing: Vec<Repository> = plan.missing_main().iter().map(|p| p.repo.clone()).collect();
         for repo in missing {
@@ -307,7 +434,10 @@ fn run_create(name: &str, ids: &[i64], init_missing: bool, ctx: &JobContext, db:
             match main_repos::initialize_one(db, &repo, ctx.roots.offline) {
                 InitStatus::Present | InitStatus::Cloned | InitStatus::Discovered => {}
                 InitStatus::Skipped(why) | InitStatus::Failed(why) => {
-                    return Outcome::failure(&title, format!("{} could not be initialised: {why}", repo.name));
+                    return Outcome::failure(
+                        &title,
+                        format!("{} could not be initialised: {why}", repo.name),
+                    );
                 }
             }
         }
@@ -318,13 +448,28 @@ fn run_create(name: &str, ids: &[i64], init_missing: bool, ctx: &JobContext, db:
     }
     match tw::create(db, &plan, cancel, &mut |m| say(tx, m)) {
         Ok(report) => {
-            let mut lines = vec![format!("{} is ready in {}", name, report.folder.display()), String::new()];
+            let mut lines = vec![
+                format!("{} is ready in {}", name, report.folder.display()),
+                String::new(),
+            ];
             for c in &report.created {
-                lines.push(format!("{:<22} branch {:<12} {}", c.project, c.branch, c.path.display()));
+                lines.push(format!(
+                    "{:<22} branch {:<12} {}",
+                    c.project,
+                    c.branch,
+                    c.path.display()
+                ));
             }
             lines.push(String::new());
             lines.push("Select it with W and Enter to browse its files.".to_string());
-            Outcome { title, ok: true, lines, report: None, note: None, quiet: false }
+            Outcome {
+                title,
+                ok: true,
+                lines,
+                report: None,
+                note: None,
+                quiet: false,
+            }
         }
         Err(failure) => Outcome::failure(&title, failure.to_string()),
     }

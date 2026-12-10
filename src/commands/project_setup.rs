@@ -79,7 +79,11 @@ pub struct RepoOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetupEvent {
     /// Starting repository `index` of `total` (1-based).
-    Repo { index: usize, total: usize, name: String },
+    Repo {
+        index: usize,
+        total: usize,
+        name: String,
+    },
     /// A missing repository is being cloned.
     Cloning { name: String },
     /// Something from the Claude run of the current repository.
@@ -105,14 +109,20 @@ pub fn env_snapshot(repo: &Path) -> Vec<(PathBuf, u64)> {
     if let Ok(entries) = fs::read_dir(repo) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if e.path().is_dir() && !name.starts_with('.') && name != "node_modules" && name != "target" {
+            if e.path().is_dir()
+                && !name.starts_with('.')
+                && name != "node_modules"
+                && name != "target"
+            {
                 dirs.push(e.path());
             }
         }
     }
     let mut out = Vec::new();
     for dir in dirs {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             if name.starts_with(".env") && e.path().is_file() {
@@ -137,7 +147,10 @@ pub fn check_guards(
     let mut v = Verification::default();
     match (head_before, git::head_commit(repo).ok().flatten()) {
         (Some(before), Some(after)) if before == after => {
-            v.lines.push(format!("HEAD unchanged ({}): nothing was committed", git::short_sha(&after)));
+            v.lines.push(format!(
+                "HEAD unchanged ({}): nothing was committed",
+                git::short_sha(&after)
+            ));
         }
         (Some(before), Some(after)) => v.problems.push(format!(
             "HEAD moved from {} to {}: a commit or checkout happened, which setup must never do",
@@ -145,7 +158,9 @@ pub fn check_guards(
             git::short_sha(&after)
         )),
         (Some(_), None) => v.problems.push("HEAD can no longer be read".to_string()),
-        (None, _) => v.lines.push("repository has no commits yet; HEAD not compared".to_string()),
+        (None, _) => v
+            .lines
+            .push("repository has no commits yet; HEAD not compared".to_string()),
     }
     let mut changed = Vec::new();
     for (path, hash) in env_before {
@@ -156,7 +171,10 @@ pub fn check_guards(
         }
     }
     if changed.is_empty() {
-        v.lines.push(format!("{} existing .env file(s) untouched", env_before.len()));
+        v.lines.push(format!(
+            "{} existing .env file(s) untouched",
+            env_before.len()
+        ));
     } else {
         v.problems.extend(changed);
     }
@@ -164,7 +182,9 @@ pub fn check_guards(
         let file = history::environment_file(repo);
         match fs::metadata(&file) {
             Ok(m) if m.len() > 0 => v.lines.push(".work/environment.md written".to_string()),
-            _ => v.problems.push(".work/environment.md was not written (or is empty)".to_string()),
+            _ => v
+                .problems
+                .push(".work/environment.md was not written (or is empty)".to_string()),
         }
     }
     v
@@ -179,7 +199,10 @@ pub fn existing_problem(path: &Path) -> Option<String> {
         return Some(format!("{} is not a directory", path.display()));
     }
     if git::repo_info(path).is_err() {
-        return Some(format!("{} exists but is not a Git repository; it was left untouched", path.display()));
+        return Some(format!(
+            "{} exists but is not a Git repository; it was left untouched",
+            path.display()
+        ));
     }
     None
 }
@@ -189,19 +212,31 @@ pub fn existing_problem(path: &Path) -> Option<String> {
 fn clone_missing(repo: &Repository) -> Result<Option<String>> {
     let path = Path::new(&repo.path);
     if path.exists() {
-        let empty = fs::read_dir(path).map(|mut d| d.next().is_none()).unwrap_or(false);
+        let empty = fs::read_dir(path)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
         if !empty {
-            return Ok(Some(existing_problem(path).unwrap_or_else(|| "the folder already exists".to_string())));
+            return Ok(Some(
+                existing_problem(path).unwrap_or_else(|| "the folder already exists".to_string()),
+            ));
         }
     }
     let Some(url) = &repo.remote_url else {
-        return Ok(Some("the folder is missing and no remote URL is registered, so it cannot be cloned".to_string()));
+        return Ok(Some(
+            "the folder is missing and no remote URL is registered, so it cannot be cloned"
+                .to_string(),
+        ));
     };
     let out = git::clone_captured(url, path, None)?;
     if out.success() {
         Ok(None)
     } else {
-        let why = out.stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("git clone failed");
+        let why = out
+            .stderr
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("git clone failed");
         Ok(Some(format!("git clone of {url} failed: {why}")))
     }
 }
@@ -230,8 +265,14 @@ fn prepare_one(
     };
 
     if !path.exists() || existing_problem(&path).is_some() {
-        if !path.exists() || fs::read_dir(&path).map(|mut d| d.next().is_none()).unwrap_or(false) {
-            on(SetupEvent::Cloning { name: repo.name.clone() });
+        if !path.exists()
+            || fs::read_dir(&path)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(false)
+        {
+            on(SetupEvent::Cloning {
+                name: repo.name.clone(),
+            });
             match clone_missing(repo) {
                 Ok(None) => outcome.cloned = true,
                 Ok(Some(why)) => {
@@ -271,7 +312,11 @@ fn prepare_one(
     let verify_path = path.clone();
     let result = claude_runner::run(
         RunRequest {
-            repo: RepoRef { id: Some(repo.id), name: repo.name.clone(), path: path.clone() },
+            repo: RepoRef {
+                id: Some(repo.id),
+                name: repo.name.clone(),
+                path: path.clone(),
+            },
             kind: TaskKind::Setup,
             task,
             verify: Some(Box::new(move |root: &Path| {
@@ -288,7 +333,13 @@ fn prepare_one(
 }
 
 /// Fold a runner result into the outcome and the registry.
-fn finish_outcome(outcome: &mut RepoOutcome, result: Result<RunReport>, db: &Db, id: i64, path: &Path) {
+fn finish_outcome(
+    outcome: &mut RepoOutcome,
+    result: Result<RunReport>,
+    db: &Db,
+    id: i64,
+    path: &Path,
+) {
     match result {
         Ok(report) => {
             outcome.status = report.state.as_str().to_string();
@@ -333,13 +384,18 @@ pub fn run_all(
     }
     if repos.is_empty() {
         return Err(WorkError::Precondition(
-            "no repositories are registered (use `work repo add <path>` or `work repo scan <dir>`)".to_string(),
+            "no repositories are registered (use `work repo add <path>` or `work repo scan <dir>`)"
+                .to_string(),
         ));
     }
     let total = repos.len();
     let mut outcomes = Vec::new();
     for (i, repo) in repos.iter().enumerate() {
-        on(SetupEvent::Repo { index: i + 1, total, name: repo.name.clone() });
+        on(SetupEvent::Repo {
+            index: i + 1,
+            total,
+            name: repo.name.clone(),
+        });
         let outcome = if cancel.load(Ordering::SeqCst) {
             RepoOutcome {
                 id: repo.id,
@@ -364,13 +420,23 @@ pub fn run_all(
 pub fn combined_report(outcomes: &[RepoOutcome], when: &str) -> String {
     let mut out = format!("# Claude Project Setup — {when}\n\n| Repository | Status | Note | Report |\n|---|---|---|---|\n");
     for o in outcomes {
-        let report = o.report.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "—".to_string());
+        let report = o
+            .report
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "—".to_string());
         let note = o.note.replace('|', "/").replace('\n', " ");
         let clone = if o.cloned { " (cloned)" } else { "" };
-        out.push_str(&format!("| {}{clone} | {} | {note} | {report} |\n", o.name, o.status));
+        out.push_str(&format!(
+            "| {}{clone} | {} | {note} | {report} |\n",
+            o.name, o.status
+        ));
     }
     let done = outcomes.iter().filter(|o| o.status == "completed").count();
-    out.push_str(&format!("\n{done} of {} repositories completed.\n", outcomes.len()));
+    out.push_str(&format!(
+        "\n{done} of {} repositories completed.\n",
+        outcomes.len()
+    ));
     out
 }
 
@@ -380,18 +446,31 @@ fn write_combined_report(outcomes: &[RepoOutcome]) -> Result<PathBuf> {
     fs::create_dir_all(&dir).map_err(io_err(format!("creating {}", dir.display())))?;
     let stamp = clock::now_string().replace([':', '-'], "");
     for n in 0..100 {
-        let name = if n == 0 { format!("setup-{stamp}.md") } else { format!("setup-{stamp}-{n}.md") };
+        let name = if n == 0 {
+            format!("setup-{stamp}.md")
+        } else {
+            format!("setup-{stamp}-{n}.md")
+        };
         let path = dir.join(name);
-        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(_) => {
-                paths::atomic_write(&path, combined_report(outcomes, &clock::now_string()).as_bytes())?;
+                paths::atomic_write(
+                    &path,
+                    combined_report(outcomes, &clock::now_string()).as_bytes(),
+                )?;
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(io_err(format!("creating {}", path.display()))(e)),
         }
     }
-    Err(WorkError::Failed("could not find a free report name".to_string()))
+    Err(WorkError::Failed(
+        "could not find a free report name".to_string(),
+    ))
 }
 
 // ───────────────────────────── explicit safe sync ─────────────────────────────
@@ -411,10 +490,17 @@ pub fn sync_one(
     }
     let head_before = git::head_commit(&path).ok().flatten();
     let env_before = env_snapshot(&path);
-    let task = fill_template(SYNC_TEMPLATE, &[("REPO_NAME", &repo.name), ("REPO_PATH", &repo.path)])?;
+    let task = fill_template(
+        SYNC_TEMPLATE,
+        &[("REPO_NAME", &repo.name), ("REPO_PATH", &repo.path)],
+    )?;
     let report = claude_runner::run(
         RunRequest {
-            repo: RepoRef { id: Some(repo.id), name: repo.name.clone(), path: path.clone() },
+            repo: RepoRef {
+                id: Some(repo.id),
+                name: repo.name.clone(),
+                path: path.clone(),
+            },
             kind: TaskKind::Sync,
             task,
             verify: Some(Box::new(move |root: &Path| {
@@ -429,7 +515,12 @@ pub fn sync_one(
     let fingerprint = (report.state == RunState::Completed)
         .then(|| repo_scan::fingerprint(&path))
         .flatten();
-    registry::update_setup(db.conn(), repo.id, report.state.as_str(), fingerprint.as_deref())?;
+    registry::update_setup(
+        db.conn(),
+        repo.id,
+        report.state.as_str(),
+        fingerprint.as_deref(),
+    )?;
     Ok(report)
 }
 
@@ -442,8 +533,9 @@ fn print_event(event: &SetupEvent) {
             ui::blank();
             ui::info(&format!("[{index}/{total}] {name}"));
         }
-        SetupEvent::Cloning { name } => ui::info(&format!("  {name} is missing locally; cloning from its registered remote"))
-            ,
+        SetupEvent::Cloning { name } => ui::info(&format!(
+            "  {name} is missing locally; cloning from its registered remote"
+        )),
         SetupEvent::Claude(p) => ui::print_progress(p.clone()),
         SetupEvent::Finished(o) => {
             let line = format!("{}: {} — {}", o.name, o.status, o.note);
@@ -464,7 +556,12 @@ pub fn main(id: Option<i64>, yes: bool, cfg: &Config) -> Result<u8> {
 
 /// `work repo setup` with an injectable prompter. Exit code: 0 all completed, 4 some did not, 1
 /// none did, 130 interrupted.
-pub fn run_cli(id: Option<i64>, yes: bool, cfg: &Config, prompter: &mut dyn Prompter) -> Result<u8> {
+pub fn run_cli(
+    id: Option<i64>,
+    yes: bool,
+    cfg: &Config,
+    prompter: &mut dyn Prompter,
+) -> Result<u8> {
     ui::heading("project setup");
     let db = Db::open()?;
     let ids = id.map(|i| vec![i]);
@@ -483,10 +580,19 @@ pub fn run_cli(id: Option<i64>, yes: bool, cfg: &Config, prompter: &mut dyn Prom
         return Err(WorkError::Cancelled);
     }
     claude_runner::reset_ctrl_c();
-    let outcomes = run_all(cfg, &db, ids.as_deref(), claude_runner::ctrl_c_flag(), &mut |e| print_event(&e))?;
+    let outcomes = run_all(
+        cfg,
+        &db,
+        ids.as_deref(),
+        claude_runner::ctrl_c_flag(),
+        &mut |e| print_event(&e),
+    )?;
     ui::blank();
     let done = outcomes.iter().filter(|o| o.status == "completed").count();
-    ui::info(&format!("{done} of {} repositories completed.", outcomes.len()));
+    ui::info(&format!(
+        "{done} of {} repositories completed.",
+        outcomes.len()
+    ));
     Ok(exit_code(&outcomes))
 }
 
@@ -507,10 +613,17 @@ pub fn exit_code(outcomes: &[RepoOutcome]) -> u8 {
 pub fn sync_main(id: i64, cfg: &Config) -> Result<u8> {
     ui::heading("dependency sync");
     let db = Db::open()?;
-    let repo = registry::get_repository(db.conn(), id)?
-        .ok_or_else(|| WorkError::Invalid(format!("no repository with id {id} (see `work repo list`)")))?;
+    let repo = registry::get_repository(db.conn(), id)?.ok_or_else(|| {
+        WorkError::Invalid(format!("no repository with id {id} (see `work repo list`)"))
+    })?;
     claude_runner::reset_ctrl_c();
-    let report = sync_one(cfg, &db, &repo, claude_runner::ctrl_c_flag(), &mut ui::print_progress)?;
+    let report = sync_one(
+        cfg,
+        &db,
+        &repo,
+        claude_runner::ctrl_c_flag(),
+        &mut ui::print_progress,
+    )?;
     ui::print_run(&report);
     Ok(report.exit_code)
 }
@@ -534,14 +647,26 @@ mod tests {
     #[test]
     fn exit_codes_follow_the_statuses() {
         assert_eq!(exit_code(&[outcome("a", "completed")]), 0);
-        assert_eq!(exit_code(&[outcome("a", "completed"), outcome("b", "failed")]), 4);
-        assert_eq!(exit_code(&[outcome("a", "failed"), outcome("b", "skipped")]), 1);
-        assert_eq!(exit_code(&[outcome("a", "completed"), outcome("b", "interrupted")]), 130);
+        assert_eq!(
+            exit_code(&[outcome("a", "completed"), outcome("b", "failed")]),
+            4
+        );
+        assert_eq!(
+            exit_code(&[outcome("a", "failed"), outcome("b", "skipped")]),
+            1
+        );
+        assert_eq!(
+            exit_code(&[outcome("a", "completed"), outcome("b", "interrupted")]),
+            130
+        );
     }
 
     #[test]
     fn the_combined_report_is_a_table_without_broken_cells() {
-        let md = combined_report(&[outcome("api", "completed"), outcome("web", "failed")], "2026-12-10T00:00:00Z");
+        let md = combined_report(
+            &[outcome("api", "completed"), outcome("web", "failed")],
+            "2026-12-10T00:00:00Z",
+        );
         assert!(md.contains("| api | completed | a / b | — |"));
         assert!(md.contains("1 of 2 repositories completed."));
     }
@@ -549,7 +674,9 @@ mod tests {
     #[test]
     fn templates_have_only_known_placeholders() {
         for template in [SETUP_TEMPLATE, SYNC_TEMPLATE] {
-            let filled = fill_template(template, &[("REPO_NAME", "demo"), ("REPO_PATH", "/x/demo")]).unwrap();
+            let filled =
+                fill_template(template, &[("REPO_NAME", "demo"), ("REPO_PATH", "/x/demo")])
+                    .unwrap();
             assert!(filled.contains("demo") && !filled.contains("{{"));
         }
     }
@@ -580,11 +707,20 @@ mod tests {
         fs::write(repo.join(".env"), "A=2").unwrap();
         let changed = check_guards(repo, None, &before, true);
         assert!(changed.problems.iter().any(|p| p.contains("was modified")));
-        assert!(changed.problems.iter().any(|p| p.contains("environment.md")));
+        assert!(changed
+            .problems
+            .iter()
+            .any(|p| p.contains("environment.md")));
         fs::remove_file(repo.join(".env")).unwrap();
-        assert!(check_guards(repo, None, &before, false).problems.iter().any(|p| p.contains("was removed")));
+        assert!(check_guards(repo, None, &before, false)
+            .problems
+            .iter()
+            .any(|p| p.contains("was removed")));
         fs::create_dir_all(repo.join(".work")).unwrap();
         fs::write(repo.join(".work").join("environment.md"), "# env").unwrap();
-        assert!(!check_guards(repo, None, &[], true).problems.iter().any(|p| p.contains("environment.md")));
+        assert!(!check_guards(repo, None, &[], true)
+            .problems
+            .iter()
+            .any(|p| p.contains("environment.md")));
     }
 }

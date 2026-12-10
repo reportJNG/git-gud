@@ -43,7 +43,14 @@ fn named_repo(name: &str) -> common::Repo {
 fn run_all(db: &Db, ids: Option<&[i64]>) -> (Vec<project_setup::RepoOutcome>, Vec<SetupEvent>) {
     env();
     let mut events = Vec::new();
-    let outcomes = project_setup::run_all(&config(), db, ids, Arc::new(AtomicBool::new(false)), &mut |e| events.push(e)).unwrap();
+    let outcomes = project_setup::run_all(
+        &config(),
+        db,
+        ids,
+        Arc::new(AtomicBool::new(false)),
+        &mut |e| events.push(e),
+    )
+    .unwrap();
     (outcomes, events)
 }
 
@@ -63,11 +70,20 @@ fn a_good_repository_is_prepared_recorded_and_fingerprinted() {
     let tasks = registry::list_tasks(db.conn(), Some(r.id), 10).unwrap();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].task_type, "setup");
-    assert!(events.iter().any(|e| matches!(e, SetupEvent::Repo { index: 1, total: 1, .. })));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        SetupEvent::Repo {
+            index: 1,
+            total: 1,
+            ..
+        }
+    )));
     // nothing was committed and Git sees nothing new
     assert_eq!(git(&repo.path, &["log", "--oneline"]).lines().count(), 2);
     assert_eq!(git(&repo.path, &["status", "--porcelain"]), "");
-    let reports = fs::read_dir(repo.path.join(".work/history")).unwrap().count();
+    let reports = fs::read_dir(repo.path.join(".work/history"))
+        .unwrap()
+        .count();
     assert_eq!(reports, 1);
 }
 
@@ -78,10 +94,17 @@ fn a_commit_made_by_claude_fails_the_setup_whatever_it_claims() {
     let r = register(&db, "setup-commit", &repo.path, None);
     let (outcomes, _) = run_all(&db, None);
     assert_eq!(outcomes[0].status, "failed");
-    assert!(outcomes[0].note.contains("HEAD moved"), "{}", outcomes[0].note);
+    assert!(
+        outcomes[0].note.contains("HEAD moved"),
+        "{}",
+        outcomes[0].note
+    );
     let row = registry::get_repository(db.conn(), r.id).unwrap().unwrap();
     assert_eq!(row.last_setup_status.as_deref(), Some("failed"));
-    assert_eq!(row.deps_fingerprint, None, "a failed run never marks the dependencies as prepared");
+    assert_eq!(
+        row.deps_fingerprint, None,
+        "a failed run never marks the dependencies as prepared"
+    );
 }
 
 #[test]
@@ -130,8 +153,22 @@ fn a_missing_repository_is_cloned_from_its_registered_remote() {
     git(&seed, &["init", "-b", "main"]);
     fs::write(seed.join("README.md"), "hi\n").unwrap();
     git(&seed, &["add", "."]);
-    git(&seed, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "init"]);
-    git(&seed, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(
+        &seed,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-m",
+            "init",
+        ],
+    );
+    git(
+        &seed,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
     git(&seed, &["push", "origin", "main"]);
 
     let destination: PathBuf = tmp.path().join("projects").join("setup");
@@ -141,8 +178,17 @@ fn a_missing_repository_is_cloned_from_its_registered_remote() {
     assert!(outcomes[0].cloned, "{:?}", outcomes[0]);
     assert_eq!(outcomes[0].status, "completed", "{:?}", outcomes[0]);
     assert!(destination.join(".git").is_dir() && destination.join("README.md").is_file());
-    assert!(events.iter().any(|e| matches!(e, SetupEvent::Cloning { .. })));
-    assert_eq!(registry::get_repository(db.conn(), r.id).unwrap().unwrap().last_setup_status.as_deref(), Some("completed"));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, SetupEvent::Cloning { .. })));
+    assert_eq!(
+        registry::get_repository(db.conn(), r.id)
+            .unwrap()
+            .unwrap()
+            .last_setup_status
+            .as_deref(),
+        Some("completed")
+    );
 }
 
 #[test]
@@ -167,7 +213,10 @@ fn an_existing_folder_that_is_not_a_repository_is_left_untouched() {
     let (outcomes, _) = run_all(&db, None);
     assert_eq!(outcomes[0].status, "skipped");
     assert!(outcomes[0].note.contains("not a Git repository"));
-    assert_eq!(fs::read_to_string(folder.join("mine.txt")).unwrap(), "important");
+    assert_eq!(
+        fs::read_to_string(folder.join("mine.txt")).unwrap(),
+        "important"
+    );
     assert!(!folder.join(".git").exists() && !folder.join(".work").exists());
 }
 
@@ -176,12 +225,22 @@ fn an_existing_repository_is_never_recloned() {
     let repo = named_repo("setup");
     fs::write(repo.path.join("local-only.txt"), "uncommitted work").unwrap();
     let db = Db::open_memory().unwrap();
-    register(&db, "setup", &repo.path, Some("https://example.invalid/never-used.git"));
+    register(
+        &db,
+        "setup",
+        &repo.path,
+        Some("https://example.invalid/never-used.git"),
+    );
     let (outcomes, events) = run_all(&db, None);
     assert!(!outcomes[0].cloned);
     assert_eq!(outcomes[0].status, "completed");
-    assert!(!events.iter().any(|e| matches!(e, SetupEvent::Cloning { .. })));
-    assert_eq!(fs::read_to_string(repo.path.join("local-only.txt")).unwrap(), "uncommitted work");
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, SetupEvent::Cloning { .. })));
+    assert_eq!(
+        fs::read_to_string(repo.path.join("local-only.txt")).unwrap(),
+        "uncommitted work"
+    );
 }
 
 #[test]
@@ -200,7 +259,14 @@ fn cancelling_before_a_repository_skips_the_rest() {
 fn nothing_registered_is_a_clear_error() {
     env();
     let db = Db::open_memory().unwrap();
-    let err = project_setup::run_all(&config(), &db, None, Arc::new(AtomicBool::new(false)), &mut |_| {}).unwrap_err();
+    let err = project_setup::run_all(
+        &config(),
+        &db,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        &mut |_| {},
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("no repositories are registered"));
 }
 
@@ -210,15 +276,36 @@ fn a_manifest_change_is_detected_and_an_explicit_sync_clears_it() {
     let db = Db::open_memory().unwrap();
     let r = register(&db, "setup", &repo.path, None);
     run_all(&db, None);
-    let stored = |db: &Db| registry::get_repository(db.conn(), r.id).unwrap().unwrap().deps_fingerprint;
-    let status = |db: &Db| repo_scan::sync_status(stored(db).as_deref(), repo_scan::fingerprint(&repo.path).as_deref());
+    let stored = |db: &Db| {
+        registry::get_repository(db.conn(), r.id)
+            .unwrap()
+            .unwrap()
+            .deps_fingerprint
+    };
+    let status = |db: &Db| {
+        repo_scan::sync_status(
+            stored(db).as_deref(),
+            repo_scan::fingerprint(&repo.path).as_deref(),
+        )
+    };
     assert_eq!(status(&db), repo_scan::SyncStatus::UpToDate);
 
-    fs::write(repo.path.join("package-lock.json"), "{\"lockfileVersion\":3}").unwrap();
+    fs::write(
+        repo.path.join("package-lock.json"),
+        "{\"lockfileVersion\":3}",
+    )
+    .unwrap();
     assert_eq!(status(&db), repo_scan::SyncStatus::NeedsSync);
 
     let row = registry::get_repository(db.conn(), r.id).unwrap().unwrap();
-    let report = project_setup::sync_one(&config(), &db, &row, Arc::new(AtomicBool::new(false)), &mut |_| {}).unwrap();
+    let report = project_setup::sync_one(
+        &config(),
+        &db,
+        &row,
+        Arc::new(AtomicBool::new(false)),
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(report.state.as_str(), "completed", "{}", report.reason);
     assert_eq!(status(&db), repo_scan::SyncStatus::UpToDate);
     let tasks = registry::list_tasks(db.conn(), Some(r.id), 10).unwrap();

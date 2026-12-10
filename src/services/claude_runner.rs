@@ -44,13 +44,15 @@ use std::time::{Duration, Instant};
 
 use crate::config::{self, Config};
 use crate::errors::{io_err, Result, WorkError};
-use crate::services::claude_events::{self as events, ClaudeResult, Event, Outcome, RunFacts, RunState};
+use crate::services::claude_events::{
+    self as events, ClaudeResult, Event, Outcome, RunFacts, RunState,
+};
+use crate::services::clock;
 use crate::services::db::Db;
 use crate::services::history::{self, ReportData};
 use crate::services::registry::{self, NewTask, TaskResult};
 use crate::services::sanitize;
 use crate::services::summary::{self, Summary};
-use crate::services::clock;
 
 /// Prepended to **every** task. One source, no toggle, no config key.
 pub const PREAMBLE: &str = include_str!("../prompts/claude_preamble.md");
@@ -195,7 +197,11 @@ pub fn policy(kind: TaskKind, extra_allowed: &[String]) -> ToolPolicy {
         TaskKind::Rebase => {
             allowed.extend(shell_rules(&GIT_READ));
             allowed.extend(shell_rules(&["git fetch", "git rebase", "git add"]));
-            allowed.extend(shell_rules(&["git push --force-with-lease=*"]).into_iter().filter(|r| !r.ends_with(" *)")));
+            allowed.extend(
+                shell_rules(&["git push --force-with-lease=*"])
+                    .into_iter()
+                    .filter(|r| !r.ends_with(" *)")),
+            );
             // `git push` itself stays denied through ALWAYS_DENIED's force rules plus the allow-list:
             // only the pinned lease form above is allowed.
             denied.extend(shell_rules(&["gh", "git commit", "git merge", "git pull"]));
@@ -325,7 +331,11 @@ fn capture(exe: &Path, args: &[&str], seconds: u64) -> io::Result<(Option<i32>, 
         }
         thread::sleep(Duration::from_millis(25));
     };
-    Ok((code, out_thread.join().unwrap_or_default(), err_thread.join().unwrap_or_default()))
+    Ok((
+        code,
+        out_thread.join().unwrap_or_default(),
+        err_thread.join().unwrap_or_default(),
+    ))
 }
 
 /// Cache of the last probe, so the TUI does not run `claude --help` for every task.
@@ -349,7 +359,8 @@ pub fn detect(cfg: &Config) -> Result<Claude> {
             exe.display()
         )));
     }
-    let (_, help, help_err) = capture(&exe, &["--help"], 20).map_err(|e| describe_spawn_error(e, &exe))?;
+    let (_, help, help_err) =
+        capture(&exe, &["--help"], 20).map_err(|e| describe_spawn_error(e, &exe))?;
     let claude = Claude {
         exe: exe.clone(),
         version: version_out.lines().next().unwrap_or("").trim().to_string(),
@@ -423,21 +434,34 @@ fn base_args(claude: &Claude, cfg: &Config, notes: &mut Vec<String>) -> Vec<OsSt
         args.push("--verbose".into());
     }
     for (flag, why) in [
-        ("--strict-mcp-config", "MCP servers are not loaded (cheaper, predictable)"),
+        (
+            "--strict-mcp-config",
+            "MCP servers are not loaded (cheaper, predictable)",
+        ),
         ("--disable-slash-commands", "slash commands are disabled"),
-        ("--no-session-persistence", "no Claude session is saved; WORK keeps the record"),
+        (
+            "--no-session-persistence",
+            "no Claude session is saved; WORK keeps the record",
+        ),
     ] {
         if claude.supports(flag) {
             args.push(flag.into());
         } else {
-            notes.push(format!("The installed Claude Code does not document {flag} ({why} could not be applied)."));
+            notes.push(format!(
+                "The installed Claude Code does not document {flag} ({why} could not be applied)."
+            ));
         }
     }
     args
 }
 
 /// The full argument list of a task run (everything except the prompt, which goes on stdin).
-pub fn task_args(claude: &Claude, cfg: &Config, kind: TaskKind, notes: &mut Vec<String>) -> Vec<OsString> {
+pub fn task_args(
+    claude: &Claude,
+    cfg: &Config,
+    kind: TaskKind,
+    notes: &mut Vec<String>,
+) -> Vec<OsString> {
     let mut args = base_args(claude, cfg, notes);
     let policy = policy(kind, &cfg.claude.allowed_tools);
     if claude.supports("--permission-mode") {
@@ -489,7 +513,9 @@ pub fn fresh_nonce(task: &str) -> String {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0);
         let counter = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let mut x = nanos ^ ((std::process::id() as u64) << 32) ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut x = nanos
+            ^ ((std::process::id() as u64) << 32)
+            ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         x ^= x >> 33;
         x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
         x ^= x >> 33;
@@ -549,7 +575,11 @@ fn spawn_reader<R: Read + Send + 'static>(
     thread::spawn(move || {
         for line in BufReader::new(stream).lines() {
             let Ok(line) = line else { break };
-            let msg = if is_err { Msg::Err(line) } else { Msg::Out(line) };
+            let msg = if is_err {
+                Msg::Err(line)
+            } else {
+                Msg::Out(line)
+            };
             if tx.send(msg).is_err() {
                 break;
             }
@@ -601,7 +631,10 @@ fn exec(
         // dropping stdin closes it: the prompt is complete
     });
     let (tx, rx) = mpsc::channel::<Msg>();
-    let readers = [spawn_reader(stdout, tx.clone(), false), spawn_reader(stderr, tx, true)];
+    let readers = [
+        spawn_reader(stdout, tx.clone(), false),
+        spawn_reader(stderr, tx, true),
+    ];
 
     let started = Instant::now();
     let mut killed_at: Option<Instant> = None;
@@ -670,7 +703,11 @@ fn handle_stdout(line: &str, run: &mut Exec, on: &mut dyn FnMut(Progress)) {
                 on(Progress::Text(sanitize::redact(&clean)));
             }
             Event::ToolUse { name, summary } => {
-                let entry = if summary.is_empty() { name } else { format!("{name}: {summary}") };
+                let entry = if summary.is_empty() {
+                    name
+                } else {
+                    format!("{name}: {summary}")
+                };
                 let entry = sanitize::redact(&sanitize::strip_ansi(&entry));
                 if run.activity.len() < MAX_ACTIVITY {
                     run.activity.push(entry.clone());
@@ -755,7 +792,12 @@ fn task_env(kind: TaskKind) -> Vec<(&'static str, &'static str)> {
 
 /// Run one task end to end (see the module docs). `on` receives progress; it is called on the
 /// calling thread.
-pub fn run(req: RunRequest, cfg: &Config, db: &Db, on: &mut dyn FnMut(Progress)) -> Result<RunReport> {
+pub fn run(
+    req: RunRequest,
+    cfg: &Config,
+    db: &Db,
+    on: &mut dyn FnMut(Progress),
+) -> Result<RunReport> {
     let claude = detect(cfg)?;
     if check_auth(&claude) == Auth::LoggedOut {
         return Err(WorkError::Precondition(
@@ -888,31 +930,47 @@ pub fn run(req: RunRequest, cfg: &Config, db: &Db, on: &mut dyn FnMut(Progress))
     }
     let stderr_clean = sanitize::redact(run.stderr.trim());
     if !stderr_clean.is_empty() && outcome.state != RunState::Completed {
-        errors.push(format!("Claude's error output: {}", crate::ui::truncate_chars(&stderr_clean, 2000)));
+        errors.push(format!(
+            "Claude's error output: {}",
+            crate::ui::truncate_chars(&stderr_clean, 2000)
+        ));
     }
 
     // ── answer, summary, report ─────────────────────────────────────────
     let answer_raw = events::final_text(run.result.as_ref(), &run.streamed);
     let (answer, block) = summary::extract(&answer_raw);
     let mut own = block.as_deref().and_then(summary::parse_block);
-    let denials = run.result.as_ref().map(|r| r.denials.clone()).unwrap_or_default();
+    let denials = run
+        .result
+        .as_ref()
+        .map(|r| r.denials.clone())
+        .unwrap_or_default();
     let may_summarise = matches!(outcome.state, RunState::Completed | RunState::Incomplete);
     let mut summary_note = None;
     if own.is_none() && may_summarise && !answer.trim().is_empty() {
-        match summarise_with_claude(&claude, cfg, &req.repo.path, &sanitize::redact(&answer), &req.cancel) {
+        match summarise_with_claude(
+            &claude,
+            cfg,
+            &req.repo.path,
+            &sanitize::redact(&answer),
+            &req.cancel,
+        ) {
             Ok(s) => {
                 own = Some(s);
                 summary_note = Some("The summary was written by a second short Claude call from the saved output, because the answer had no valid summary block.".to_string());
             }
             Err(why) => {
-                summary_note = Some(format!("No summary from Claude ({why}); a fixed one was written from the outcome."));
+                summary_note = Some(format!(
+                    "No summary from Claude ({why}); a fixed one was written from the outcome."
+                ));
             }
         }
     }
     let final_summary = summary::for_outcome(own, outcome.state, &outcome.reason, denials.len());
     let mut output = answer;
     if run.streamed_truncated {
-        output.push_str("\n\n[The output was longer than WORK keeps in memory; the end is missing.]");
+        output
+            .push_str("\n\n[The output was longer than WORK keeps in memory; the end is missing.]");
     }
     let mut verification_lines = verification;
     if let Some(note) = summary_note {
@@ -921,9 +979,14 @@ pub fn run(req: RunRequest, cfg: &Config, db: &Db, on: &mut dyn FnMut(Progress))
     for note in &notes {
         verification_lines.push(note.clone());
     }
-    let model_used = run.model.clone().unwrap_or_else(|| cfg.claude.model.clone());
+    let model_used = run
+        .model
+        .clone()
+        .unwrap_or_else(|| cfg.claude.model.clone());
     let finished_at = clock::now_string();
-    let effort = claude.supports("--effort").then(|| cfg.claude.effort.as_str());
+    let effort = claude
+        .supports("--effort")
+        .then(|| cfg.claude.effort.as_str());
     let report = history::render(&ReportData {
         task_id,
         file_id: &reserved.file_id,
@@ -1008,7 +1071,6 @@ fn summarise_with_claude(
         .ok_or_else(|| "the summary call returned no valid block".to_string())
 }
 
-
 /// Replace every `{{NAME}}` with its value in one pass. Values are copied to the output and never
 /// scanned again, so a value that itself contains `{{X}}` cannot inject another placeholder. An
 /// unknown placeholder or an unclosed `{{` is an error.
@@ -1027,7 +1089,9 @@ pub fn fill_template(template: &str, values: &[(&str, &str)]) -> Result<String> 
             .find(|(name, _)| *name == key)
             .map(|(_, v)| *v)
             .ok_or_else(|| {
-                WorkError::Failed(format!("the task template uses an unknown placeholder {{{{{key}}}}}"))
+                WorkError::Failed(format!(
+                    "the task template uses an unknown placeholder {{{{{key}}}}}"
+                ))
             })?;
         out.push_str(value);
         rest = &after[end + 2..];
@@ -1035,7 +1099,6 @@ pub fn fill_template(template: &str, values: &[(&str, &str)]) -> Result<String> 
     out.push_str(rest);
     Ok(out)
 }
-
 
 /// A cancel flag that Ctrl+C sets, for the plain (non-TUI) commands. The handler is installed once
 /// per process; the TUI uses its own flags because raw mode turns Ctrl+C into a key event.
@@ -1061,8 +1124,16 @@ pub fn reset_ctrl_c() {
 pub fn repo_ref(db: &Db, root: &Path) -> Result<RepoRef> {
     let text = root.to_string_lossy().to_string();
     Ok(match registry::find_repository_by_path(db.conn(), &text)? {
-        Some(r) => RepoRef { id: Some(r.id), name: r.name, path: root.to_path_buf() },
-        None => RepoRef { id: None, name: registry::name_from_path(root), path: root.to_path_buf() },
+        Some(r) => RepoRef {
+            id: Some(r.id),
+            name: r.name,
+            path: root.to_path_buf(),
+        },
+        None => RepoRef {
+            id: None,
+            name: registry::name_from_path(root),
+            path: root.to_path_buf(),
+        },
     })
 }
 
@@ -1088,7 +1159,9 @@ mod tests {
     const FULL_HELP: &str = "  -p, --print\n  --model <model>\n  --effort <level>\n  --output-format <format>\n  --verbose\n  --strict-mcp-config\n  --disable-slash-commands\n  --no-session-persistence\n  --permission-mode <mode>\n  --permission-prompts <target>\n  --allowedTools, --allowed-tools <tools...>\n  --disallowedTools, --disallowed-tools <tools...>\n  --tools <tools...>\n";
 
     fn strings(args: &[OsString]) -> Vec<String> {
-        args.iter().map(|a| a.to_string_lossy().to_string()).collect()
+        args.iter()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect()
     }
 
     #[test]
@@ -1103,10 +1176,17 @@ mod tests {
     fn task_arguments_use_the_configured_model_and_effort_and_never_a_fallback() {
         let cfg = Config::default();
         let mut notes = Vec::new();
-        let args = strings(&task_args(&claude(FULL_HELP), &cfg, TaskKind::Agent, &mut notes));
+        let args = strings(&task_args(
+            &claude(FULL_HELP),
+            &cfg,
+            TaskKind::Agent,
+            &mut notes,
+        ));
         assert!(notes.is_empty(), "{notes:?}");
         let joined = args.join(" ");
-        assert!(joined.contains("-p --model sonnet --effort low --output-format stream-json --verbose"));
+        assert!(
+            joined.contains("-p --model sonnet --effort low --output-format stream-json --verbose")
+        );
         assert!(joined.contains("--permission-mode acceptEdits"));
         assert!(joined.contains("--permission-prompts none"));
         assert!(!joined.contains("fallback"));
@@ -1118,7 +1198,12 @@ mod tests {
     fn a_cli_without_effort_gets_a_visible_note_not_a_silent_drop() {
         let help = FULL_HELP.replace("--effort <level>\n", "");
         let mut notes = Vec::new();
-        let args = strings(&task_args(&claude(&help), &Config::default(), TaskKind::Agent, &mut notes));
+        let args = strings(&task_args(
+            &claude(&help),
+            &Config::default(),
+            TaskKind::Agent,
+            &mut notes,
+        ));
         assert!(!args.contains(&"--effort".to_string()));
         assert!(notes.iter().any(|n| n.contains("--effort")));
     }
@@ -1126,8 +1211,19 @@ mod tests {
     #[test]
     fn undocumented_flags_are_never_passed() {
         let mut notes = Vec::new();
-        let args = strings(&task_args(&claude("  -p, --print\n  --model <m>\n  --output-format <f>\n"), &Config::default(), TaskKind::Setup, &mut notes));
-        for flag in ["--permission-mode", "--allowedTools", "--disallowedTools", "--verbose", "--strict-mcp-config"] {
+        let args = strings(&task_args(
+            &claude("  -p, --print\n  --model <m>\n  --output-format <f>\n"),
+            &Config::default(),
+            TaskKind::Setup,
+            &mut notes,
+        ));
+        for flag in [
+            "--permission-mode",
+            "--allowedTools",
+            "--disallowedTools",
+            "--verbose",
+            "--strict-mcp-config",
+        ] {
             assert!(!args.contains(&flag.to_string()), "{flag}");
         }
     }
@@ -1149,12 +1245,22 @@ mod tests {
     fn rebase_policy_allows_only_the_pinned_lease_push() {
         let p = policy(TaskKind::Rebase, &["Bash(cargo test *)".to_string()]);
         assert!(p.allowed.contains(&"Bash(git rebase *)".to_string()));
-        assert!(p.allowed.contains(&"Bash(git push --force-with-lease=*)".to_string()));
-        assert!(!p.allowed.iter().any(|a| a.contains("cargo test")), "extras are agent-only");
-        assert!(!p.allowed.iter().any(|a| a == "Bash(git push *)" || a == "Bash(git push)"));
+        assert!(p
+            .allowed
+            .contains(&"Bash(git push --force-with-lease=*)".to_string()));
+        assert!(
+            !p.allowed.iter().any(|a| a.contains("cargo test")),
+            "extras are agent-only"
+        );
+        assert!(!p
+            .allowed
+            .iter()
+            .any(|a| a == "Bash(git push *)" || a == "Bash(git push)"));
         assert!(p.denied.contains(&"Bash(git push --force *)".to_string()));
         assert!(p.denied.contains(&"Bash(git push -f *)".to_string()));
-        assert!(!p.denied.contains(&"Bash(git push --force-with-lease=*)".to_string()));
+        assert!(!p
+            .denied
+            .contains(&"Bash(git push --force-with-lease=*)".to_string()));
     }
 
     #[test]
@@ -1162,7 +1268,14 @@ mod tests {
         for kind in [TaskKind::Setup, TaskKind::Sync] {
             let p = policy(kind, &[]);
             assert!(p.allowed.contains(&"Bash".to_string()));
-            for denied in ["Bash(sudo *)", "Bash(git commit *)", "Bash(git push)", "Bash(npm install -g *)", "Bash(winget *)", "PowerShell(Remove-Item *)"] {
+            for denied in [
+                "Bash(sudo *)",
+                "Bash(git commit *)",
+                "Bash(git push)",
+                "Bash(npm install -g *)",
+                "Bash(winget *)",
+                "PowerShell(Remove-Item *)",
+            ] {
                 assert!(p.denied.contains(&denied.to_string()), "{denied}");
             }
         }
@@ -1174,7 +1287,9 @@ mod tests {
         let nonce = "0123456789abcdef";
         let prompt = compose_prompt(task, nonce);
         assert!(prompt.starts_with(PREAMBLE));
-        assert!(prompt.contains(&format!("=====BEGIN-WORK-TASK-{nonce}=====\n{task}\n=====END-WORK-TASK-{nonce}=====")));
+        assert!(prompt.contains(&format!(
+            "=====BEGIN-WORK-TASK-{nonce}=====\n{task}\n=====END-WORK-TASK-{nonce}====="
+        )));
         assert!(prompt.contains("<work-summary>"));
         assert!(prompt.rfind("Reminder:").unwrap() > prompt.rfind("=====END-WORK-TASK").unwrap());
     }
@@ -1191,7 +1306,11 @@ mod tests {
             "pull-request comments",
             "Do not claim",
         ] {
-            assert!(PREAMBLE.contains(needle) || PREAMBLE.contains(&needle.replace("Do not claim", "Do not claim that")), "missing {needle}");
+            assert!(
+                PREAMBLE.contains(needle)
+                    || PREAMBLE.contains(&needle.replace("Do not claim", "Do not claim that")),
+                "missing {needle}"
+            );
         }
     }
 

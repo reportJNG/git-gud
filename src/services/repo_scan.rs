@@ -112,7 +112,10 @@ pub fn manifest_files(repo: &Path) -> Vec<PathBuf> {
     if let Ok(entries) = fs::read_dir(repo) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if entry.path().is_dir() && !SKIP_DIRS.contains(&name.as_str()) && !name.starts_with('.') {
+            if entry.path().is_dir()
+                && !SKIP_DIRS.contains(&name.as_str())
+                && !name.starts_with('.')
+            {
                 dirs.push(entry.path());
             }
         }
@@ -139,7 +142,10 @@ pub fn fingerprint(repo: &Path) -> Option<String> {
     let mut hasher = DefaultHasher::new();
     for file in &files {
         let relative = file.strip_prefix(repo).unwrap_or(file);
-        relative.to_string_lossy().replace('\\', "/").hash(&mut hasher);
+        relative
+            .to_string_lossy()
+            .replace('\\', "/")
+            .hash(&mut hasher);
         match fs::metadata(file) {
             Ok(meta) if meta.len() <= MAX_HASHED_BYTES => {
                 fs::read(file).unwrap_or_default().hash(&mut hasher);
@@ -195,7 +201,10 @@ mod tests {
         let found = find_repositories(tmp.path(), 2);
         assert!(found.contains(&a));
         assert!(found.contains(&b));
-        assert!(!found.contains(&nested), "a found repository is not searched");
+        assert!(
+            !found.contains(&nested),
+            "a found repository is not searched"
+        );
         assert!(!found.contains(&hidden), "node_modules is skipped");
         assert!(!found.contains(&deep), "deeper than the limit");
     }

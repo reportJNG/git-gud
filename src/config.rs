@@ -188,7 +188,12 @@ impl Config {
         if let Some(exe) = &self.claude.executable {
             validate_claude_path(exe)?;
         }
-        if let Some(bad) = self.claude.allowed_tools.iter().find(|t| t.trim().is_empty() || t.contains(['\n', ','])) {
+        if let Some(bad) = self
+            .claude
+            .allowed_tools
+            .iter()
+            .find(|t| t.trim().is_empty() || t.contains(['\n', ',']))
+        {
             return Err(WorkError::Invalid(format!("claude.allowed_tools entries must be non-empty and contain no comma or newline, got {bad:?}")));
         }
         validate_ref_like("git.default_remote", &self.git.default_remote)?;
@@ -357,8 +362,11 @@ mod tests {
     fn unknown_keys_are_rejected() {
         assert!(parse("agent_provider = \"other\"").is_err());
         assert!(parse("[claude]\nfallback_model = \"x\"").is_err());
-        assert!(parse("[sessions]
-retain = 5").is_err());
+        assert!(parse(
+            "[sessions]
+retain = 5"
+        )
+        .is_err());
     }
 
     #[test]
@@ -378,8 +386,16 @@ retain = 5").is_err());
     fn claude_path_must_be_absolute_and_named_claude() {
         assert!(is_claude_file_name("CLAUDE.EXE"));
         assert!(!is_claude_file_name("codex"));
-        let abs = if cfg!(windows) { "C:\\tools\\claude.exe" } else { "/usr/bin/claude" };
-        let wrong = if cfg!(windows) { "C:\\tools\\codex.exe" } else { "/usr/bin/codex" };
+        let abs = if cfg!(windows) {
+            "C:\\tools\\claude.exe"
+        } else {
+            "/usr/bin/claude"
+        };
+        let wrong = if cfg!(windows) {
+            "C:\\tools\\codex.exe"
+        } else {
+            "/usr/bin/codex"
+        };
         assert!(validate_claude_path(abs).is_ok());
         assert!(validate_claude_path(wrong).is_err());
         assert!(validate_claude_path("claude").is_err());

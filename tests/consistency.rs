@@ -72,7 +72,10 @@ fn release_asset_names_agree_between_workflow_installers_and_manifest() {
     assert!(INSTALL_PS1.contains("$AssetName.sha256"));
     assert!(INSTALL_SH.contains("$ASSET.sha256"));
 
-    assert!(CARGO.contains("[[bin]]\nname = \"work\"") || lf(CARGO).contains("[[bin]]\nname = \"work\""));
+    assert!(
+        CARGO.contains("[[bin]]\nname = \"work\"")
+            || lf(CARGO).contains("[[bin]]\nname = \"work\"")
+    );
 }
 
 #[test]
@@ -100,13 +103,29 @@ fn installers_recognise_their_own_binary_by_text_the_binary_really_contains() {
 fn the_release_workflow_only_builds_and_creates_a_draft() {
     let w = lf(WORKFLOW);
     assert!(w.contains("on:\n  push:\n    tags:\n      - \"v*\"\n"));
-    for trigger in ["pull_request", "workflow_dispatch", "schedule:", "branches:", "workflow_run"] {
+    for trigger in [
+        "pull_request",
+        "workflow_dispatch",
+        "schedule:",
+        "branches:",
+        "workflow_run",
+    ] {
         assert!(!w.contains(trigger), "unexpected trigger {trigger}");
     }
     assert!(w.contains("--draft"));
     assert!(w.contains("--verify-tag"));
-    for publishing in ["--draft=false", "gh release edit", "--latest", "git tag", "git push", "prerelease=false"] {
-        assert!(!w.contains(publishing), "the workflow must never publish: {publishing}");
+    for publishing in [
+        "--draft=false",
+        "gh release edit",
+        "--latest",
+        "git tag",
+        "git push",
+        "prerelease=false",
+    ] {
+        assert!(
+            !w.contains(publishing),
+            "the workflow must never publish: {publishing}"
+        );
     }
     // read-only by default; exactly one job may write (the one creating the draft)
     assert!(w.contains("permissions:\n  contents: read\n"));
@@ -121,13 +140,22 @@ fn the_release_workflow_only_builds_and_creates_a_draft() {
 fn every_action_in_the_release_workflow_is_pinned_to_a_full_commit_sha() {
     let w = lf(WORKFLOW);
     let uses: Vec<&str> = w.lines().filter(|l| l.contains("uses: ")).collect();
-    assert!(uses.len() >= 3, "expected the checkout and artifact actions");
+    assert!(
+        uses.len() >= 3,
+        "expected the checkout and artifact actions"
+    );
     for line in uses {
-        let after_at = line.split('@').nth(1).unwrap_or_else(|| panic!("no @ in {line}"));
+        let after_at = line
+            .split('@')
+            .nth(1)
+            .unwrap_or_else(|| panic!("no @ in {line}"));
         let sha: String = after_at.chars().take(40).collect();
         assert_eq!(sha.len(), 40, "{line}");
         assert!(sha.chars().all(|c| c.is_ascii_hexdigit()), "{line}");
-        assert!(line.contains(" # v"), "pinned action needs a version comment: {line}");
+        assert!(
+            line.contains(" # v"),
+            "pinned action needs a version comment: {line}"
+        );
     }
 }
 
@@ -140,7 +168,14 @@ fn only_the_five_feature_modules_live_in_the_commands_directory() {
     names.sort();
     assert_eq!(
         names,
-        ["agent.rs", "mod.rs", "project_setup.rs", "rebase.rs", "ship.rs", "workspace.rs"]
+        [
+            "agent.rs",
+            "mod.rs",
+            "project_setup.rs",
+            "rebase.rs",
+            "ship.rs",
+            "workspace.rs"
+        ]
     );
 
     let declared = fs::read_to_string(src_dir().join("commands").join("mod.rs")).unwrap();
@@ -149,7 +184,10 @@ fn only_the_five_feature_modules_live_in_the_commands_directory() {
         .filter_map(|l| l.strip_prefix("pub mod "))
         .map(|l| l.trim_end_matches(';'))
         .collect();
-    assert_eq!(modules, ["agent", "project_setup", "rebase", "ship", "workspace"]);
+    assert_eq!(
+        modules,
+        ["agent", "project_setup", "rebase", "ship", "workspace"]
+    );
 }
 
 /// The code lines of a source file: everything that is not a `//`, `///` or `//!` comment.
@@ -165,8 +203,14 @@ fn work_never_touches_other_tools_settings_and_never_writes_to_github() {
     for (path, text) in all_source() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let lower = text.to_lowercase();
-        assert!(!lower.contains(&old_agent), "{name} still mentions the removed agent integration");
-        assert!(!lower.contains(&old_vendor), "{name} still mentions the removed agent integration");
+        assert!(
+            !lower.contains(&old_agent),
+            "{name} still mentions the removed agent integration"
+        );
+        assert!(
+            !lower.contains(&old_vendor),
+            "{name} still mentions the removed agent integration"
+        );
         for forbidden in [".gemini", "settings.json", ".claude/", ".claude\\"] {
             assert!(!text.contains(forbidden), "{name} mentions {forbidden}");
         }
@@ -182,10 +226,22 @@ fn work_never_touches_other_tools_settings_and_never_writes_to_github() {
 fn the_three_claude_workflows_reach_claude_only_through_the_shared_runner() {
     for (path, text) in all_source() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let parent = path.parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        let parent = path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         if name == "agent.rs" || name == "rebase.rs" || name == "project_setup.rs" {
-            assert!(text.contains("claude_runner::run("), "{name} must use the shared runner");
-            assert!(!text.contains("std::process"), "{name} must not start processes itself");
+            assert!(
+                text.contains("claude_runner::run("),
+                "{name} must use the shared runner"
+            );
+            assert!(
+                !text.contains("std::process"),
+                "{name} must not start processes itself"
+            );
         }
         // only the runner knows the CLI's flags and builds its command line
         if name != "claude_runner.rs" {
@@ -203,7 +259,11 @@ fn the_three_claude_workflows_reach_claude_only_through_the_shared_runner() {
 fn no_fallback_model_and_no_permission_bypass_is_ever_passed_to_claude() {
     for (path, text) in all_source() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        for flag in ["--fallback-model", "--dangerously-skip-permissions", "bypassPermissions"] {
+        for flag in [
+            "--fallback-model",
+            "--dangerously-skip-permissions",
+            "bypassPermissions",
+        ] {
             // comments may explain the rule; tests may assert its absence
             let in_code = code_lines(&text).any(|l| l.contains(flag) && !l.contains("assert"));
             assert!(!in_code, "{name} uses {flag}");
@@ -216,11 +276,17 @@ fn git_never_force_pushes_except_with_a_pinned_lease() {
     let git_rs = fs::read_to_string(src_dir().join("services").join("git.rs")).unwrap();
     for line in code_lines(&git_rs) {
         if (line.contains("\"--force") || line.contains("\"-f\"")) && !line.contains("assert") {
-            assert!(line.contains("force-with-lease"), "force option in git.rs: {line}");
+            assert!(
+                line.contains("force-with-lease"),
+                "force option in git.rs: {line}"
+            );
         }
     }
     let ship = fs::read_to_string(src_dir().join("commands").join("ship.rs")).unwrap();
     for forbidden in ["--force", "--no-verify", "reset --hard", "\"stash\""] {
-        assert!(!code_lines(&ship).any(|l| l.contains(forbidden)), "ship.rs uses {forbidden}");
+        assert!(
+            !code_lines(&ship).any(|l| l.contains(forbidden)),
+            "ship.rs uses {forbidden}"
+        );
     }
 }

@@ -199,9 +199,15 @@ mod tests {
             expand_tilde_with("~\\work", Some(&home)),
             PathBuf::from("/home/me").join("work")
         );
-        assert_eq!(expand_tilde_with("~other", Some(&home)), PathBuf::from("~other"));
+        assert_eq!(
+            expand_tilde_with("~other", Some(&home)),
+            PathBuf::from("~other")
+        );
         assert_eq!(expand_tilde_with("~/x", None), PathBuf::from("~/x"));
-        assert_eq!(expand_tilde_with("rel/dir", Some(&home)), PathBuf::from("rel/dir"));
+        assert_eq!(
+            expand_tilde_with("rel/dir", Some(&home)),
+            PathBuf::from("rel/dir")
+        );
     }
 
     #[test]

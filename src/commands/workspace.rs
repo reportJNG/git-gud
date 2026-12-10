@@ -29,8 +29,9 @@ use crate::errors::{io_err, Result, WorkError};
 use crate::paths;
 use crate::services::git;
 use crate::services::workspace_plan::{
-    build_exec_plan, clone_counts, destination_name, detect_conflicts, duplicate_problems, parse_count,
-    parse_source, resolve_parent, validate_segment, CloneSpec, Conflict, ExecPlan, Plan, LARGE_PLAN, MAX_COUNT,
+    build_exec_plan, clone_counts, destination_name, detect_conflicts, duplicate_problems,
+    parse_count, parse_source, resolve_parent, validate_segment, CloneSpec, Conflict, ExecPlan,
+    Plan, LARGE_PLAN, MAX_COUNT,
 };
 use crate::ui::{self, Prompter, StdinPrompter};
 
@@ -39,7 +40,13 @@ use crate::ui::{self, Prompter, StdinPrompter};
 pub fn main(args: WorkspaceArgs, cfg: &Config) -> Result<u8> {
     let cwd = std::env::current_dir().map_err(io_err("reading the current directory"))?;
     let mut prompter = StdinPrompter;
-    run(&args, cfg, &cwd, &mut prompter, paths::home_dir().as_deref())
+    run(
+        &args,
+        cfg,
+        &cwd,
+        &mut prompter,
+        paths::home_dir().as_deref(),
+    )
 }
 
 /// The whole `work workspace` flow, testable with a scripted prompter.
@@ -62,7 +69,11 @@ pub fn run(
     let parent_input = match &args.parent {
         Some(p) => p.to_string_lossy().to_string(),
         None => {
-            let default = cfg.workspace.base_directory.as_deref().unwrap_or("~/workspaces");
+            let default = cfg
+                .workspace
+                .base_directory
+                .as_deref()
+                .unwrap_or("~/workspaces");
             prompter.input("Parent directory", Some(default))?
         }
     };
@@ -84,7 +95,10 @@ pub fn run(
         }
     }
 
-    let branch_count = ask_count(prompter, "How many branches should be cloned into each workspace?")?;
+    let branch_count = ask_count(
+        prompter,
+        "How many branches should be cloned into each workspace?",
+    )?;
     let mut clones: Vec<CloneSpec> = Vec::new();
     for i in 1..=branch_count {
         let spec = ask_clone(prompter, cwd, i, &clones)?;
@@ -94,7 +108,10 @@ pub fn run(
     ui::blank();
     ui::info("Destination folder inside every workspace:");
     for c in &clones {
-        ui::info(&format!("  {}   ({} @ {})", c.dest_name, c.clone_url, c.branch));
+        ui::info(&format!(
+            "  {}   ({} @ {})",
+            c.dest_name, c.clone_url, c.branch
+        ));
     }
     let edit = prompter.confirm("Edit any destination name?", false)?;
     finalize_destinations(prompter, &mut clones, edit)?;
@@ -157,7 +174,11 @@ pub fn run(
         ui::ok("Workspace creation completed.");
         return Ok(0);
     }
-    ui::warn(&format!("{} of {} clone(s) failed:", failed.len(), results.len()));
+    ui::warn(&format!(
+        "{} of {} clone(s) failed:",
+        failed.len(),
+        results.len()
+    ));
     for r in &failed {
         ui::info(&format!("  {}", r.path.display()));
     }
@@ -204,7 +225,12 @@ fn ask_branch(prompter: &mut dyn Prompter, cwd: &Path, url: &str) -> Result<Stri
 /// The URL goes through `parse_source`; a branch taken from the URL (or asked for afterwards) must
 /// pass Git's branch-name check. A duplicate is the same clone URL (ignoring case) and the same
 /// branch as an entry of `existing`. The default destination folder is `destination_name`.
-fn ask_clone(prompter: &mut dyn Prompter, cwd: &Path, number: usize, existing: &[CloneSpec]) -> Result<CloneSpec> {
+fn ask_clone(
+    prompter: &mut dyn Prompter,
+    cwd: &Path,
+    number: usize,
+    existing: &[CloneSpec],
+) -> Result<CloneSpec> {
     loop {
         let raw = prompter.input(&format!("Branch URL {number}"), None)?;
         let source = match parse_source(&raw) {
@@ -244,7 +270,11 @@ fn ask_clone(prompter: &mut dyn Prompter, cwd: &Path, number: usize, existing: &
 /// With `edit_all` every clone is asked about (the current name is the default, so an empty answer
 /// keeps it). Without it only a clone whose name is invalid or equals (ignoring case) an earlier
 /// clone's name is asked, and the question repeats until the answer is acceptable.
-pub fn finalize_destinations(prompter: &mut dyn Prompter, clones: &mut [CloneSpec], edit_all: bool) -> Result<()> {
+pub fn finalize_destinations(
+    prompter: &mut dyn Prompter,
+    clones: &mut [CloneSpec],
+    edit_all: bool,
+) -> Result<()> {
     for i in 0..clones.len() {
         let mut ask = edit_all;
         loop {
@@ -255,12 +285,17 @@ pub fn finalize_destinations(prompter: &mut dyn Prompter, clones: &mut [CloneSpe
                     .any(|c| c.dest_name.eq_ignore_ascii_case(&current));
                 match validate_segment(&current) {
                     Ok(()) if !duplicate => break,
-                    Ok(()) => ui::warn(&format!("the folder name {current:?} is already used by another clone")),
+                    Ok(()) => ui::warn(&format!(
+                        "the folder name {current:?} is already used by another clone"
+                    )),
                     Err(problem) => ui::warn(&problem),
                 }
                 ask = true;
             }
-            let label = format!("Folder name for {} @ {}", clones[i].clone_url, clones[i].branch);
+            let label = format!(
+                "Folder name for {} @ {}",
+                clones[i].clone_url, clones[i].branch
+            );
             let current = clones[i].dest_name.clone();
             clones[i].dest_name = prompter.input(&label, Some(&current))?;
             ask = false;
@@ -274,19 +309,31 @@ pub fn finalize_destinations(prompter: &mut dyn Prompter, clones: &mut [CloneSpe
 fn print_plan(plan: &Plan, exec: &ExecPlan, reuse: bool) {
     ui::blank();
     ui::info("Plan:");
-    let parent_state = if plan.parent.exists() { "exists" } else { "will be created" };
-    ui::info(&format!("  Parent:  {}  ({parent_state})", plan.parent.display()));
+    let parent_state = if plan.parent.exists() {
+        "exists"
+    } else {
+        "will be created"
+    };
+    ui::info(&format!(
+        "  Parent:  {}  ({parent_state})",
+        plan.parent.display()
+    ));
     for dir in &exec.create_dirs {
         ui::info(&format!("  Create:  {}", dir.display()));
     }
     ui::blank();
     ui::info("  Clone into each workspace:");
     for c in &plan.clones {
-        ui::info(&format!("    {}   {}  →  {}", c.branch, c.clone_url, c.dest_name));
+        ui::info(&format!(
+            "    {}   {}  →  {}",
+            c.branch, c.clone_url, c.dest_name
+        ));
     }
     let skipped = plan.workspaces.len() * plan.clones.len() - exec.jobs.len();
     if skipped > 0 {
-        ui::info(&format!("  Skipping {skipped} destination(s) that already exist."));
+        ui::info(&format!(
+            "  Skipping {skipped} destination(s) that already exist."
+        ));
     }
     let (network, local) = clone_counts(exec, reuse);
     ui::blank();
@@ -296,7 +343,10 @@ fn print_plan(plan: &Plan, exec: &ExecPlan, reuse: bool) {
             exec.jobs.len()
         ));
     } else {
-        ui::info(&format!("Total clones: {}  (all from the network)", exec.jobs.len()));
+        ui::info(&format!(
+            "Total clones: {}  (all from the network)",
+            exec.jobs.len()
+        ));
     }
     if exec.jobs.len() > LARGE_PLAN {
         ui::warn("This is a large plan and may take a while and use a lot of disk space.");
@@ -333,12 +383,21 @@ pub struct JobResult {
 
 /// Print one result line (`✓` with the method used, or `✗` with the reason).
 fn report(r: &JobResult) {
-    let place = format!("{}/{}", r.workspace, r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    let place = format!(
+        "{}/{}",
+        r.workspace,
+        r.path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    );
     match (&r.error, r.how) {
         (None, how) => {
             let how = match how {
                 Some(Method::LocalCopy) => "local copy",
-                Some(Method::LocalCopyFailedThenNetwork) => "local copy failed, cloned from the network",
+                Some(Method::LocalCopyFailedThenNetwork) => {
+                    "local copy failed, cloned from the network"
+                }
                 _ => "network",
             };
             ui::ok(&format!("{} → {place}   ({how})", r.branch));
@@ -356,7 +415,11 @@ fn emit(on_result: &mut dyn FnMut(&JobResult), results: &mut Vec<JobResult>, res
 /// Remove a failed clone's destination only when it is an empty directory (Git normally removes it
 /// itself). Anything with content is left alone.
 fn remove_if_empty_dir(path: &Path) {
-    if path.is_dir() && fs::read_dir(path).map(|mut d| d.next().is_none()).unwrap_or(false) {
+    if path.is_dir()
+        && fs::read_dir(path)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false)
+    {
         let _ = fs::remove_dir(path);
     }
 }
@@ -388,8 +451,14 @@ fn verify(dest: &Path, spec: &CloneSpec) -> std::result::Result<(), String> {
         ));
     }
     // Git may rewrite separators of a local path; compare ignoring that.
-    let same = |a: &str, b: &str| a.replace('\\', "/").trim_end_matches('/') == b.replace('\\', "/").trim_end_matches('/');
-    if !origin.as_deref().map(|o| same(o, &spec.clone_url)).unwrap_or(false) {
+    let same = |a: &str, b: &str| {
+        a.replace('\\', "/").trim_end_matches('/') == b.replace('\\', "/").trim_end_matches('/')
+    };
+    if !origin
+        .as_deref()
+        .map(|o| same(o, &spec.clone_url))
+        .unwrap_or(false)
+    {
         return Err(format!(
             "origin is {:?} instead of {:?}",
             origin.unwrap_or_default(),
@@ -476,7 +545,10 @@ pub fn execute(
                         }
                     }
                 }
-                _ => (Method::Network, network_clone(&spec.clone_url, &spec.branch, &job.path)),
+                _ => (
+                    Method::Network,
+                    network_clone(&spec.clone_url, &spec.branch, &job.path),
+                ),
             };
             let outcome = outcome.and_then(|()| verify(&job.path, spec));
             if outcome.is_ok() && first_ok.is_none() {
@@ -523,7 +595,11 @@ mod tests {
         let mut p = ScriptedPrompter::new(["0", "abc", "51", "3"]);
         assert_eq!(ask_count(&mut p, "n?").unwrap(), 3);
         let mut p = ScriptedPrompter::new([""]);
-        assert_eq!(ask_count(&mut p, "n?").unwrap(), 1, "Enter takes the default of 1");
+        assert_eq!(
+            ask_count(&mut p, "n?").unwrap(),
+            1,
+            "Enter takes the default of 1"
+        );
     }
 
     #[test]
@@ -536,7 +612,11 @@ mod tests {
 
     #[test]
     fn duplicate_and_invalid_names_must_be_fixed() {
-        let mut clones = vec![spec("u1", "a", "same"), spec("u2", "b", "SAME"), spec("u3", "c", "con")];
+        let mut clones = vec![
+            spec("u1", "a", "same"),
+            spec("u2", "b", "SAME"),
+            spec("u3", "c", "con"),
+        ];
         // second: duplicate → asked, first answer still duplicate, second fine; third: reserved name
         let mut p = ScriptedPrompter::new(["same", "other", "fine"]);
         finalize_destinations(&mut p, &mut clones, false).unwrap();

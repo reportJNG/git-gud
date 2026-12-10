@@ -231,7 +231,9 @@ mod tests {
     fn repo_subcommands_parse() {
         for args in [
             vec!["work", "repo", "add", "."],
-            vec!["work", "repo", "add", ".", "--prefix", "fdz", "--type", "api"],
+            vec![
+                "work", "repo", "add", ".", "--prefix", "fdz", "--type", "api",
+            ],
             vec!["work", "repo", "list"],
             vec!["work", "repo", "remove", "3", "--yes"],
             vec!["work", "repo", "open", "3"],

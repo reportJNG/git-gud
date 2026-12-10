@@ -14,7 +14,9 @@ use std::path::Path;
 use std::process::Command;
 
 use git_gud::commands::workspace::{execute, JobResult, Method};
-use git_gud::services::workspace_plan::{build_exec_plan, detect_conflicts, CloneSpec, Conflict, Plan};
+use git_gud::services::workspace_plan::{
+    build_exec_plan, detect_conflicts, CloneSpec, Conflict, Plan,
+};
 
 /// Run `git` in `dir` with a fixed author/committer, assert success, return trimmed stdout.
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -63,7 +65,10 @@ fn fixture() -> Fixture {
         git(&seed, &["add", "."]);
         git(&seed, &["commit", "-m", branch]);
     }
-    git(&seed, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(
+        &seed,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
     git(&seed, &["push", "origin", "main", "feature/a", "feature/b"]);
     let url = remote.to_str().unwrap().to_string();
     Fixture { tmp, url }
@@ -114,14 +119,36 @@ fn reuse_downloads_each_branch_once_and_makes_independent_local_copies() {
 
     assert_eq!(results.len(), 4);
     assert!(results.iter().all(|r| r.error.is_none()), "{results:?}");
-    assert_eq!(results.iter().filter(|r| r.how == Some(Method::Network)).count(), 2);
-    assert_eq!(results.iter().filter(|r| r.how == Some(Method::LocalCopy)).count(), 2);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| r.how == Some(Method::Network))
+            .count(),
+        2
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| r.how == Some(Method::LocalCopy))
+            .count(),
+        2
+    );
 
     for ws in ["one", "two"] {
-        for (dest, branch, file) in [("r--feature-a", "feature/a", "a.txt"), ("r--feature-b", "feature/b", "b.txt")] {
+        for (dest, branch, file) in [
+            ("r--feature-a", "feature/a", "a.txt"),
+            ("r--feature-b", "feature/b", "b.txt"),
+        ] {
             let repo = p.parent.join(ws).join(dest);
-            assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), branch, "{ws}/{dest}");
-            assert_eq!(norm(&git(&repo, &["config", "--get", "remote.origin.url"])), norm(&fx.url));
+            assert_eq!(
+                git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]),
+                branch,
+                "{ws}/{dest}"
+            );
+            assert_eq!(
+                norm(&git(&repo, &["config", "--get", "remote.origin.url"])),
+                norm(&fx.url)
+            );
             assert!(repo.join(file).is_file());
             // upstream is origin/<branch>
             assert_eq!(
@@ -136,7 +163,12 @@ fn reuse_downloads_each_branch_once_and_makes_independent_local_copies() {
     let second = p.parent.join("two").join("r--feature-a");
     fs::write(first.join("only-in-first.txt"), "x").unwrap();
     assert!(!second.join("only-in-first.txt").exists());
-    assert!(!second.join(".git").join("objects").join("info").join("alternates").exists());
+    assert!(!second
+        .join(".git")
+        .join("objects")
+        .join("info")
+        .join("alternates")
+        .exists());
 }
 
 #[test]
@@ -145,13 +177,23 @@ fn no_reuse_clones_every_destination_from_the_network() {
     let p = plan(&fx, &["one", "two"], two_branches(&fx));
     let results = run(&p, false);
     assert_eq!(results.len(), 4);
-    assert!(results.iter().all(|r| r.error.is_none() && r.how == Some(Method::Network)), "{results:?}");
+    assert!(
+        results
+            .iter()
+            .all(|r| r.error.is_none() && r.how == Some(Method::Network)),
+        "{results:?}"
+    );
 }
 
 #[test]
 fn an_existing_destination_is_skipped_and_never_touched() {
     let fx = fixture();
-    let keep = fx.tmp.path().join("workspaces").join("one").join("r--feature-a");
+    let keep = fx
+        .tmp
+        .path()
+        .join("workspaces")
+        .join("one")
+        .join("r--feature-a");
     fs::create_dir_all(&keep).unwrap();
     fs::write(keep.join("keep.txt"), "mine").unwrap();
 
@@ -167,8 +209,16 @@ fn an_existing_destination_is_skipped_and_never_touched() {
     assert_eq!(results.len(), 3);
     assert!(results.iter().all(|r| r.error.is_none()), "{results:?}");
     assert_eq!(fs::read_to_string(keep.join("keep.txt")).unwrap(), "mine");
-    assert!(!keep.join(".git").exists(), "the existing folder must not become a clone");
-    assert!(p.parent.join("one").join("r--feature-b").join(".git").is_dir());
+    assert!(
+        !keep.join(".git").exists(),
+        "the existing folder must not become a clone"
+    );
+    assert!(p
+        .parent
+        .join("one")
+        .join("r--feature-b")
+        .join(".git")
+        .is_dir());
 }
 
 #[test]
@@ -183,10 +233,18 @@ fn a_missing_branch_fails_alone_and_successful_clones_are_kept() {
 
     assert_eq!(results.len(), 2);
     let ok = results.iter().find(|r| r.branch == "feature/a").unwrap();
-    let bad = results.iter().find(|r| r.branch == "does-not-exist").unwrap();
+    let bad = results
+        .iter()
+        .find(|r| r.branch == "does-not-exist")
+        .unwrap();
     assert!(ok.error.is_none());
     assert!(bad.error.is_some());
-    assert!(p.parent.join("one").join("r--feature-a").join(".git").is_dir());
+    assert!(p
+        .parent
+        .join("one")
+        .join("r--feature-a")
+        .join(".git")
+        .is_dir());
     let leftover = p.parent.join("one").join("r--missing");
     assert!(!leftover.exists() || fs::read_dir(&leftover).unwrap().next().is_none());
 }
@@ -195,7 +253,11 @@ fn a_missing_branch_fails_alone_and_successful_clones_are_kept() {
 fn when_every_clone_fails_the_empty_directories_created_here_are_removed() {
     let fx = fixture();
     let nowhere = fx.tmp.path().join("no-such-remote.git");
-    let p = plan(&fx, &["one", "two"], vec![spec(nowhere.to_str().unwrap(), "main", "r--main")]);
+    let p = plan(
+        &fx,
+        &["one", "two"],
+        vec![spec(nowhere.to_str().unwrap(), "main", "r--main")],
+    );
     let results = run(&p, true);
     assert_eq!(results.len(), 2);
     assert!(results.iter().all(|r| r.error.is_some()));
@@ -212,5 +274,10 @@ fn a_failed_first_download_makes_the_next_workspace_try_the_network_again() {
     let results = run(&p, true);
     assert_eq!(results.len(), 2);
     // neither workspace could use a local copy because there never was a successful first clone
-    assert!(results.iter().all(|r| r.how == Some(Method::Network) && r.error.is_some()), "{results:?}");
+    assert!(
+        results
+            .iter()
+            .all(|r| r.how == Some(Method::Network) && r.error.is_some()),
+        "{results:?}"
+    );
 }

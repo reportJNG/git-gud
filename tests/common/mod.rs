@@ -86,13 +86,31 @@ pub fn repo_named(name: &str) -> Repo {
 /// directory, so the usual places for the final artifact are tried in turn.
 fn find_example() -> PathBuf {
     let file = format!("fake_claude{}", std::env::consts::EXE_SUFFIX);
-    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     let mut candidates = Vec::new();
     if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
-        candidates.push(PathBuf::from(dir).join(profile).join("examples").join(&file));
+        candidates.push(
+            PathBuf::from(dir)
+                .join(profile)
+                .join("examples")
+                .join(&file),
+        );
     }
-    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(profile).join("examples").join(&file));
-    if let Some(deps) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(profile)
+            .join("examples")
+            .join(&file),
+    );
+    if let Some(deps) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
         // target/<profile>/deps/<test>.exe  →  target/<profile>/examples
         if let Some(profile_dir) = deps.parent() {
             candidates.push(profile_dir.join("examples").join(&file));
@@ -126,7 +144,11 @@ impl Fixture {
         };
         fs::create_dir_all(&roots.main_dir).unwrap();
         fs::create_dir_all(&roots.working_dir).unwrap();
-        Fixture { tmp, roots, db: Db::open_memory().unwrap() }
+        Fixture {
+            tmp,
+            roots,
+            db: Db::open_memory().unwrap(),
+        }
     }
 
     /// The bare remote of project `name`.
@@ -145,7 +167,10 @@ impl Fixture {
         git(&path, &["init", "-q", "-b", "main"]);
         git(&path, &["config", "user.name", "Test"]);
         git(&path, &["config", "user.email", "test@example.com"]);
-        git(&path, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(
+            &path,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
         fs::write(path.join("README.md"), format!("{name}\n")).unwrap();
         git(&path, &["add", "."]);
         git(&path, &["commit", "-q", "-m", "init"]);
@@ -157,7 +182,15 @@ impl Fixture {
     /// Push a new commit to the remote of `name` from a throwaway clone.
     pub fn advance_remote(&self, name: &str, file: &str) {
         let clone = self.tmp.path().join(format!("pusher-{name}-{file}"));
-        git(self.tmp.path(), &["clone", "-q", self.remote(name).to_str().unwrap(), clone.to_str().unwrap()]);
+        git(
+            self.tmp.path(),
+            &[
+                "clone",
+                "-q",
+                self.remote(name).to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
         git(&clone, &["config", "user.name", "Other"]);
         git(&clone, &["config", "user.email", "other@example.com"]);
         fs::write(clone.join(file), "remote change\n").unwrap();

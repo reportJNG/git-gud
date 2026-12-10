@@ -207,7 +207,12 @@ pub fn fallback(state: RunState, reason: &str, denials: usize) -> Summary {
 /// Combine Claude's own summary with the run's facts. Only a completed run may use Claude's words
 /// as they are; an incomplete run keeps at most two of Claude's bullets after a fixed "Open:"
 /// line; failed and interrupted runs use [`fallback`] only.
-pub fn for_outcome(claude: Option<Summary>, state: RunState, reason: &str, denials: usize) -> Summary {
+pub fn for_outcome(
+    claude: Option<Summary>,
+    state: RunState,
+    reason: &str,
+    denials: usize,
+) -> Summary {
     match (state, claude) {
         (RunState::Completed, Some(own)) => own,
         (RunState::Incomplete, Some(own)) => {
@@ -297,7 +302,12 @@ mod tests {
     fn failed_and_interrupted_runs_never_use_claudes_wording() {
         let (_, inner) = extract(BLOCK);
         let own = parse_block(&inner.unwrap());
-        let failed = for_outcome(own.clone(), RunState::Failed, "verification failed: not pushed", 0);
+        let failed = for_outcome(
+            own.clone(),
+            RunState::Failed,
+            "verification failed: not pushed",
+            0,
+        );
         assert!(failed.en[0].starts_with("The task failed: verification failed"));
         assert!(!failed.en.iter().any(|b| b.contains("Fixed player sync")));
         assert!(failed.is_valid());

@@ -37,7 +37,9 @@ fn emit(value: Value) {
 }
 
 fn init() {
-    emit(json!({"type":"system","subtype":"init","session_id":"fake-session","model":"claude-fake-1","permissionMode":"acceptEdits","tools":["Bash"]}));
+    emit(
+        json!({"type":"system","subtype":"init","session_id":"fake-session","model":"claude-fake-1","permissionMode":"acceptEdits","tools":["Bash"]}),
+    );
 }
 
 fn assistant(text: &str) {
@@ -45,7 +47,9 @@ fn assistant(text: &str) {
 }
 
 fn tool(name: &str, input: Value) {
-    emit(json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":name,"input":input}]}}));
+    emit(
+        json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":name,"input":input}]}}),
+    );
 }
 
 fn result(text: &str, is_error: bool, denials: Value) {
@@ -72,7 +76,10 @@ fn git(args: &[&str]) -> bool {
 /// The value after `- <label>: ` in the rebase template.
 fn fact(task: &str, label: &str) -> String {
     task.lines()
-        .find_map(|l| l.trim_start_matches("- ").strip_prefix(&format!("{label}: ")))
+        .find_map(|l| {
+            l.trim_start_matches("- ")
+                .strip_prefix(&format!("{label}: "))
+        })
         .unwrap_or("")
         .trim()
         .to_string()
@@ -107,7 +114,10 @@ fn main() {
         return;
     }
 
-    let begin = prompt.find("=====BEGIN-WORK-TASK-").map(|i| &prompt[i..]).unwrap_or("");
+    let begin = prompt
+        .find("=====BEGIN-WORK-TASK-")
+        .map(|i| &prompt[i..])
+        .unwrap_or("");
     let task = begin.split_once('\n').map(|(_, rest)| rest).unwrap_or("");
     let task = task.split("\n=====END-WORK-TASK-").next().unwrap_or("");
     // Setup and sync tasks carry no `scenario:` line; the repository name ('setup-env', ...) selects.
@@ -123,7 +133,11 @@ fn main() {
         "success".to_string()
     } else {
         task.lines()
-            .find_map(|l| l.trim().strip_prefix("scenario:").map(|s| s.trim().to_string()))
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix("scenario:")
+                    .map(|s| s.trim().to_string())
+            })
             .unwrap_or_else(|| "success".to_string())
     };
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -138,12 +152,24 @@ fn main() {
         "nosummary" => {
             init();
             assistant("Working.");
-            let extra = if task.contains("SUMMARY_BAD") { " SUMMARY_BAD" } else { "" };
-            result(&format!("I finished the task and ran the tests.{extra}"), false, json!([]));
+            let extra = if task.contains("SUMMARY_BAD") {
+                " SUMMARY_BAD"
+            } else {
+                ""
+            };
+            result(
+                &format!("I finished the task and ran the tests.{extra}"),
+                false,
+                json!([]),
+            );
         }
         "denial" => {
             init();
-            result(&format!("Mostly done.\n\n{BLOCK}"), false, json!([{"tool_name":"Bash","tool_use_id":"x","tool_input":{"command":"git push --force"}}]));
+            result(
+                &format!("Mostly done.\n\n{BLOCK}"),
+                false,
+                json!([{"tool_name":"Bash","tool_use_id":"x","tool_input":{"command":"git push --force"}}]),
+            );
         }
         "error" => {
             init();
@@ -179,22 +205,42 @@ fn main() {
             if s != "setup-noenv" {
                 let dir = cwd.join(".work");
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(dir.join("environment.md"), "# Environment\n\nRequired runtime: test\n");
+                let _ = std::fs::write(
+                    dir.join("environment.md"),
+                    "# Environment\n\nRequired runtime: test\n",
+                );
             }
             if s == "setup-commit" {
                 let _ = std::fs::write(cwd.join("generated.txt"), "x");
                 git(&["add", "generated.txt"]);
-                git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "oops"]);
+                git(&[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "oops",
+                ]);
             }
             if s == "setup-env" {
                 let _ = std::fs::write(cwd.join(".env"), "CHANGED=1");
             }
-            result(&format!("Environment prepared.\n\n{BLOCK}"), false, json!([]));
+            result(
+                &format!("Environment prepared.\n\n{BLOCK}"),
+                false,
+                json!([]),
+            );
         }
         "rebase" => {
             init();
             if cwd.join(".fake-claude-skip").exists() {
-                result(&format!("Rebased and pushed (claimed).\n\n{BLOCK}"), false, json!([]));
+                result(
+                    &format!("Rebased and pushed (claimed).\n\n{BLOCK}"),
+                    false,
+                    json!([]),
+                );
                 return;
             }
             let branch = fact(task, "Feature branch");
@@ -217,9 +263,19 @@ fn main() {
             let mut ok = git(&["fetch", &push_remote]);
             ok = ok && git(&["rebase", &base_ref]);
             let lease = format!("--force-with-lease=refs/heads/{upstream}:{upstream_sha}");
-            ok = ok && git(&["push", &lease, &push_remote, &format!("{branch}:{upstream}")]);
+            ok = ok
+                && git(&[
+                    "push",
+                    &lease,
+                    &push_remote,
+                    &format!("{branch}:{upstream}"),
+                ]);
             if ok {
-                result(&format!("Rebased onto {base_ref} and pushed.\n\n{BLOCK}"), false, json!([]));
+                result(
+                    &format!("Rebased onto {base_ref} and pushed.\n\n{BLOCK}"),
+                    false,
+                    json!([]),
+                );
             } else {
                 result("The rebase failed.", true, json!([]));
                 std::process::exit(1);

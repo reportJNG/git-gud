@@ -262,7 +262,12 @@ pub fn update_git_facts(
 
 /// Record the outcome of a setup or sync run. `fingerprint` is stored only when given (a failed
 /// run keeps the old one, so the repository still shows as needing a sync).
-pub fn update_setup(conn: &Connection, id: i64, status: &str, fingerprint: Option<&str>) -> Result<()> {
+pub fn update_setup(
+    conn: &Connection,
+    id: i64,
+    status: &str,
+    fingerprint: Option<&str>,
+) -> Result<()> {
     conn.execute(
         "UPDATE repositories SET last_setup_status = ?2, last_setup_at = ?3, deps_fingerprint = COALESCE(?4, deps_fingerprint) WHERE id = ?1",
         params![id, status, clock::now_string(), fingerprint],
@@ -321,8 +326,11 @@ pub fn finish_task(conn: &Connection, id: i64, result: &TaskResult) -> Result<()
 
 /// Set the model once it is known (the CLI reports the exact model in its first event).
 pub fn set_task_model(conn: &Connection, id: i64, model: &str) -> Result<()> {
-    conn.execute("UPDATE tasks SET model = ?2 WHERE id = ?1", params![id, model])
-        .map_err(db_err("recording the model"))?;
+    conn.execute(
+        "UPDATE tasks SET model = ?2 WHERE id = ?1",
+        params![id, model],
+    )
+    .map_err(db_err("recording the model"))?;
     Ok(())
 }
 
@@ -335,7 +343,11 @@ pub fn get_task(conn: &Connection, id: i64) -> Result<Option<Task>> {
 }
 
 /// Newest tasks first, for one repository or (with `None`) all of them, at most `limit`.
-pub fn list_tasks(conn: &Connection, repository_id: Option<i64>, limit: usize) -> Result<Vec<Task>> {
+pub fn list_tasks(
+    conn: &Connection,
+    repository_id: Option<i64>,
+    limit: usize,
+) -> Result<Vec<Task>> {
     let sql = format!(
         "SELECT {TASK_COLUMNS} FROM tasks WHERE (?1 IS NULL OR repository_id = ?1) ORDER BY started_at DESC, id DESC LIMIT ?2"
     );
@@ -453,8 +465,15 @@ mod tests {
         assert!(remove_repository(db.conn(), b.id).unwrap());
         assert!(!remove_repository(db.conn(), b.id).unwrap());
         let c = add_repository(db.conn(), &new_repo("c", "/work/c")).unwrap();
-        assert_eq!(c.id, 3, "AUTOINCREMENT: the id of a removed repository is not reused");
-        let names: Vec<_> = list_repositories(db.conn()).unwrap().into_iter().map(|r| r.name).collect();
+        assert_eq!(
+            c.id, 3,
+            "AUTOINCREMENT: the id of a removed repository is not reused"
+        );
+        let names: Vec<_> = list_repositories(db.conn())
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
         assert_eq!(names.len(), 2);
     }
 
@@ -470,7 +489,14 @@ mod tests {
 
     #[test]
     fn windows_style_duplicates_are_detected_case_insensitively_there() {
-        assert_eq!(path_key("C:\\Work\\A\\"), if cfg!(windows) { "c:/work/a" } else { "C:/Work/A" });
+        assert_eq!(
+            path_key("C:\\Work\\A\\"),
+            if cfg!(windows) {
+                "c:/work/a"
+            } else {
+                "C:/Work/A"
+            }
+        );
     }
 
     #[test]
@@ -491,7 +517,9 @@ mod tests {
         .unwrap();
         assert_eq!(count_tasks(db.conn(), repo.id).unwrap(), 1);
         remove_repository(db.conn(), repo.id).unwrap();
-        let kept = get_task(db.conn(), task).unwrap().expect("the task survives");
+        let kept = get_task(db.conn(), task)
+            .unwrap()
+            .expect("the task survives");
         assert_eq!(kept.repository_id, None);
         assert_eq!(kept.repo_name, "a");
         assert_eq!(kept.status, "completed");
@@ -506,9 +534,17 @@ mod tests {
         let t1 = insert_task(db.conn(), &new_task(&a, "agent")).unwrap();
         let t2 = insert_task(db.conn(), &new_task(&b, "setup")).unwrap();
         let t3 = insert_task(db.conn(), &new_task(&a, "rebase")).unwrap();
-        let all: Vec<_> = list_tasks(db.conn(), None, 10).unwrap().into_iter().map(|t| t.id).collect();
+        let all: Vec<_> = list_tasks(db.conn(), None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
         assert_eq!(all, vec![t3, t2, t1]);
-        let only_a: Vec<_> = list_tasks(db.conn(), Some(a.id), 10).unwrap().into_iter().map(|t| t.id).collect();
+        let only_a: Vec<_> = list_tasks(db.conn(), Some(a.id), 10)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
         assert_eq!(only_a, vec![t3, t1]);
         assert_eq!(list_tasks(db.conn(), None, 1).unwrap().len(), 1);
     }
@@ -549,11 +585,20 @@ mod tests {
         let fresh = insert_task(db.conn(), &new_task(&repo, "agent")).unwrap();
         let old = insert_task(db.conn(), &new_task(&repo, "agent")).unwrap();
         db.conn()
-            .execute("UPDATE tasks SET started_at = '2020-01-01T00:00:00Z' WHERE id = ?1", [old])
+            .execute(
+                "UPDATE tasks SET started_at = '2020-01-01T00:00:00Z' WHERE id = ?1",
+                [old],
+            )
             .unwrap();
         assert_eq!(recover_stale_tasks(db.conn()).unwrap(), 1);
-        assert_eq!(get_task(db.conn(), old).unwrap().unwrap().status, "interrupted");
-        assert_eq!(get_task(db.conn(), fresh).unwrap().unwrap().status, "running");
+        assert_eq!(
+            get_task(db.conn(), old).unwrap().unwrap().status,
+            "interrupted"
+        );
+        assert_eq!(
+            get_task(db.conn(), fresh).unwrap().unwrap().status,
+            "running"
+        );
     }
 
     #[test]
@@ -579,9 +624,11 @@ mod tests {
 
 /// A stored setting, if any.
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
-    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
-        .optional()
-        .map_err(db_err("reading a setting"))
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+        r.get(0)
+    })
+    .optional()
+    .map_err(db_err("reading a setting"))
 }
 
 /// Store a setting (replacing any previous value).
@@ -635,11 +682,17 @@ pub fn roots_configured(conn: &Connection) -> Result<bool> {
 pub fn load_roots(conn: &Connection) -> Result<Roots> {
     let defaults = Roots::defaults();
     let flag = |key: &str, default: bool| -> Result<bool> {
-        Ok(get_setting(conn, key)?.map(|v| v == "true").unwrap_or(default))
+        Ok(get_setting(conn, key)?
+            .map(|v| v == "true")
+            .unwrap_or(default))
     };
     Ok(Roots {
-        main_dir: get_setting(conn, KEY_MAIN_DIR)?.map(Into::into).unwrap_or(defaults.main_dir),
-        working_dir: get_setting(conn, KEY_WORKING_DIR)?.map(Into::into).unwrap_or(defaults.working_dir),
+        main_dir: get_setting(conn, KEY_MAIN_DIR)?
+            .map(Into::into)
+            .unwrap_or(defaults.main_dir),
+        working_dir: get_setting(conn, KEY_WORKING_DIR)?
+            .map(Into::into)
+            .unwrap_or(defaults.working_dir),
         auto_update: flag(KEY_AUTO_UPDATE, defaults.auto_update)?,
         offline: flag(KEY_OFFLINE, defaults.offline)?,
     })
@@ -651,9 +704,15 @@ pub fn roots_problem(main_dir: &Path, working_dir: &Path) -> Option<String> {
     if !main_dir.is_absolute() || !working_dir.is_absolute() {
         return Some("both directories must be absolute paths".to_string());
     }
-    let (a, b) = (path_key(&main_dir.to_string_lossy()), path_key(&working_dir.to_string_lossy()));
+    let (a, b) = (
+        path_key(&main_dir.to_string_lossy()),
+        path_key(&working_dir.to_string_lossy()),
+    );
     if a == b {
-        return Some("the main repositories and the working directories must be different folders".to_string());
+        return Some(
+            "the main repositories and the working directories must be different folders"
+                .to_string(),
+        );
     }
     if b.starts_with(&format!("{a}/")) || a.starts_with(&format!("{b}/")) {
         return Some("neither directory may be inside the other".to_string());
@@ -669,8 +728,16 @@ pub fn save_roots(conn: &Connection, roots: &Roots) -> Result<()> {
     }
     set_setting(conn, KEY_MAIN_DIR, &roots.main_dir.to_string_lossy())?;
     set_setting(conn, KEY_WORKING_DIR, &roots.working_dir.to_string_lossy())?;
-    set_setting(conn, KEY_AUTO_UPDATE, if roots.auto_update { "true" } else { "false" })?;
-    set_setting(conn, KEY_OFFLINE, if roots.offline { "true" } else { "false" })?;
+    set_setting(
+        conn,
+        KEY_AUTO_UPDATE,
+        if roots.auto_update { "true" } else { "false" },
+    )?;
+    set_setting(
+        conn,
+        KEY_OFFLINE,
+        if roots.offline { "true" } else { "false" },
+    )?;
     set_setting(conn, KEY_ROOTS_CONFIGURED, "true")
 }
 
@@ -684,7 +751,9 @@ mod settings_tests {
         let db = Db::open_memory().unwrap();
         assert!(!roots_configured(db.conn()).unwrap());
         let defaults = load_roots(db.conn()).unwrap();
-        assert!(defaults.main_dir.ends_with("Work/repo") || defaults.main_dir.ends_with("Work\\repo"));
+        assert!(
+            defaults.main_dir.ends_with("Work/repo") || defaults.main_dir.ends_with("Work\\repo")
+        );
         assert!(defaults.auto_update && !defaults.offline);
         let base = std::env::temp_dir();
         let custom = Roots {
@@ -707,7 +776,12 @@ mod settings_tests {
         assert!(roots_problem(Path::new("relative"), &base).is_some());
         assert!(roots_problem(&base.join("repo"), &base.join("working")).is_none());
         let db = Db::open_memory().unwrap();
-        let bad = Roots { main_dir: base.join("x"), working_dir: base.join("x"), auto_update: true, offline: false };
+        let bad = Roots {
+            main_dir: base.join("x"),
+            working_dir: base.join("x"),
+            auto_update: true,
+            offline: false,
+        };
         assert!(save_roots(db.conn(), &bad).is_err());
         assert!(!roots_configured(db.conn()).unwrap());
     }

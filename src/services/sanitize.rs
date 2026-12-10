@@ -110,7 +110,9 @@ fn is_secret_token(token: &str) -> bool {
     // AWS access key id: AKIA + 16 upper-case letters or digits
     if token.len() == 20
         && token.starts_with("AKIA")
-        && token.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && token
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
     {
         return true;
     }
@@ -190,11 +192,14 @@ fn redact_pairs(line: &str) -> String {
         let key_start = line[..sep]
             .char_indices()
             .rev()
-            .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\'' | '`'))
+            .take_while(|(_, c)| {
+                c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\'' | '`')
+            })
             .last()
             .map(|(i, _)| i)
             .unwrap_or(sep);
-        let key = line[key_start..sep].trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '-' | '.'));
+        let key =
+            line[key_start..sep].trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '-' | '.'));
         if key.is_empty() || !looks_secret_name(key) {
             continue;
         }
@@ -317,19 +322,40 @@ mod tests {
             redact("Authorization: Bearer abcdefghijklmnopqrstuv"),
             "Authorization: Bearer [REDACTED]"
         );
-        assert_eq!(redact("key sk-ant-api03-abcdefghijklmnop"), "key [REDACTED]");
+        assert_eq!(
+            redact("key sk-ant-api03-abcdefghijklmnop"),
+            "key [REDACTED]"
+        );
     }
 
     #[test]
     fn secret_pairs_are_redacted_but_placeholders_and_prose_survive() {
-        assert_eq!(redact("DB_PASSWORD=hunter2hunter2"), "DB_PASSWORD=[REDACTED]");
-        assert_eq!(redact("export API_KEY=\"abc123def456\""), "export API_KEY=[REDACTED]");
-        assert_eq!(redact("  \"token\": \"Zx9-secretvalue\","), "  \"token\": [REDACTED],");
-        assert_eq!(redact("DB_PASSWORD=<your password>"), "DB_PASSWORD=<your password>");
-        assert_eq!(redact("SECRET_KEY=${SECRET_KEY}"), "SECRET_KEY=${SECRET_KEY}");
+        assert_eq!(
+            redact("DB_PASSWORD=hunter2hunter2"),
+            "DB_PASSWORD=[REDACTED]"
+        );
+        assert_eq!(
+            redact("export API_KEY=\"abc123def456\""),
+            "export API_KEY=[REDACTED]"
+        );
+        assert_eq!(
+            redact("  \"token\": \"Zx9-secretvalue\","),
+            "  \"token\": [REDACTED],"
+        );
+        assert_eq!(
+            redact("DB_PASSWORD=<your password>"),
+            "DB_PASSWORD=<your password>"
+        );
+        assert_eq!(
+            redact("SECRET_KEY=${SECRET_KEY}"),
+            "SECRET_KEY=${SECRET_KEY}"
+        );
         assert_eq!(redact("DB_PASSWORD: required"), "DB_PASSWORD: required");
         assert_eq!(redact("PORT=3000"), "PORT=3000");
-        assert_eq!(redact("The password: must be rotated monthly"), "The password: must be rotated monthly");
+        assert_eq!(
+            redact("The password: must be rotated monthly"),
+            "The password: must be rotated monthly"
+        );
     }
 
     #[test]
@@ -352,7 +378,8 @@ mod tests {
 
     #[test]
     fn ordinary_text_is_unchanged() {
-        let text = "Fixed player sync.\n- ran cargo test: 42 passed\nsrc/main.rs:12: use std::fs;\n";
+        let text =
+            "Fixed player sync.\n- ran cargo test: 42 passed\nsrc/main.rs:12: use std::fs;\n";
         assert_eq!(redact(text), text);
     }
 
@@ -362,8 +389,14 @@ mod tests {
             strip_url_credentials("https://user:tok@github.com/a/b.git"),
             "https://github.com/a/b.git"
         );
-        assert_eq!(strip_url_credentials("https://github.com/a/b.git"), "https://github.com/a/b.git");
-        assert_eq!(strip_url_credentials("git@github.com:a/b.git"), "git@github.com:a/b.git");
+        assert_eq!(
+            strip_url_credentials("https://github.com/a/b.git"),
+            "https://github.com/a/b.git"
+        );
+        assert_eq!(
+            strip_url_credentials("git@github.com:a/b.git"),
+            "git@github.com:a/b.git"
+        );
         assert_eq!(
             strip_url_credentials("ssh://git@host.example/a/b.git"),
             "ssh://host.example/a/b.git"

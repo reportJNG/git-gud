@@ -406,7 +406,8 @@ pub fn parse_status_v2(bytes: &[u8]) -> Result<Status> {
         }
     }
 
-    let head = head.ok_or_else(|| WorkError::Failed("git status did not report a branch".to_string()))?;
+    let head =
+        head.ok_or_else(|| WorkError::Failed("git status did not report a branch".to_string()))?;
     Ok(Status {
         oid,
         head,
@@ -501,11 +502,13 @@ mod status_tests {
 
     #[test]
     fn detached_head_and_initial_commit() {
-        let detached = parse_status_v2(&fixture(&["# branch.oid abc", "# branch.head (detached)"])).unwrap();
+        let detached =
+            parse_status_v2(&fixture(&["# branch.oid abc", "# branch.head (detached)"])).unwrap();
         assert_eq!(detached.head, Head::Detached);
         assert_eq!(detached.branch(), None);
 
-        let unborn = parse_status_v2(&fixture(&["# branch.oid (initial)", "# branch.head main"])).unwrap();
+        let unborn =
+            parse_status_v2(&fixture(&["# branch.oid (initial)", "# branch.head main"])).unwrap();
         assert_eq!(unborn.oid, None);
         assert_eq!(unborn.branch(), Some("main"));
         assert!(!unborn.has_tracked_changes());
@@ -634,7 +637,12 @@ pub fn upstream_remote(upstream: Option<&str>, branch: &str, remotes: &[String])
 
 /// Whether the fully qualified ref (for example `refs/heads/main`) exists locally.
 pub fn ref_exists(root: &Path, refname: &str) -> Result<bool> {
-    let out = run_git(root, &["show-ref", "--verify", "--quiet", refname], None, &[])?;
+    let out = run_git(
+        root,
+        &["show-ref", "--verify", "--quiet", refname],
+        None,
+        &[],
+    )?;
     Ok(out.success())
 }
 
@@ -647,7 +655,12 @@ pub fn branch_exists_anywhere(root: &Path, remote: &str, name: &str) -> Result<b
 /// `Some(sha)` when `rev` resolves to a commit.
 pub fn rev_parse_opt(root: &Path, rev: &str) -> Result<Option<String>> {
     let spec = format!("{rev}^{{commit}}");
-    let out = run_git(root, &["rev-parse", "--verify", "--quiet", &spec], None, &[])?;
+    let out = run_git(
+        root,
+        &["rev-parse", "--verify", "--quiet", &spec],
+        None,
+        &[],
+    )?;
     Ok(if out.success() {
         Some(out.stdout_text())
     } else {
@@ -685,7 +698,9 @@ pub fn remote_head_branch(root: &Path, remote: &str) -> Result<Option<String>> {
     }
     let text = out.stdout_text();
     let prefix = format!("{remote}/");
-    Ok(Some(text.strip_prefix(&prefix).unwrap_or(&text).to_string()))
+    Ok(Some(
+        text.strip_prefix(&prefix).unwrap_or(&text).to_string(),
+    ))
 }
 
 // ───────────────────────────── base branch detection ─────────────────────────────
@@ -929,7 +944,10 @@ mod inspect_tests {
     fn remote_choice() {
         let one = vec!["upstream".to_string()];
         let two = vec!["origin".to_string(), "fork".to_string()];
-        assert!(matches!(choose_remote("origin", &[]), Err(WorkError::NoRemote)));
+        assert!(matches!(
+            choose_remote("origin", &[]),
+            Err(WorkError::NoRemote)
+        ));
         assert_eq!(choose_remote("origin", &two).unwrap(), "origin");
         assert_eq!(choose_remote("origin", &one).unwrap(), "upstream");
         assert!(choose_remote("gone", &two).is_err());
@@ -1212,9 +1230,19 @@ mod change_tests {
 
     #[test]
     fn a_branch_keeps_pushing_to_the_remote_it_already_tracks() {
-        let remotes = vec!["origin".to_string(), "fork".to_string(), "team/mirror".to_string()];
-        assert_eq!(upstream_remote(Some("fork/feat"), "feat", &remotes).as_deref(), Some("fork"));
-        assert_eq!(upstream_remote(Some("team/mirror/feat"), "feat", &remotes).as_deref(), Some("team/mirror"));
+        let remotes = vec![
+            "origin".to_string(),
+            "fork".to_string(),
+            "team/mirror".to_string(),
+        ];
+        assert_eq!(
+            upstream_remote(Some("fork/feat"), "feat", &remotes).as_deref(),
+            Some("fork")
+        );
+        assert_eq!(
+            upstream_remote(Some("team/mirror/feat"), "feat", &remotes).as_deref(),
+            Some("team/mirror")
+        );
         // tracking a different branch name (for example the base) does not count
         assert_eq!(upstream_remote(Some("origin/main"), "feat", &remotes), None);
         assert_eq!(upstream_remote(Some("gone/feat"), "feat", &remotes), None);
@@ -1223,12 +1251,21 @@ mod change_tests {
 
     #[test]
     fn file_names_that_are_not_utf8_are_refused_not_mangled() {
-        assert_eq!(parse_nul_names(b"a.txt\0b c.txt\0").unwrap(), ["a.txt", "b c.txt"]);
-        assert!(matches!(parse_nul_names(b"ok.txt\0bad\xff.txt\0"), Err(WorkError::Precondition(_))));
+        assert_eq!(
+            parse_nul_names(b"a.txt\0b c.txt\0").unwrap(),
+            ["a.txt", "b c.txt"]
+        );
+        assert!(matches!(
+            parse_nul_names(b"ok.txt\0bad\xff.txt\0"),
+            Err(WorkError::Precondition(_))
+        ));
 
         let mut status = b"# branch.oid abc\0# branch.head main\0".to_vec();
         status.extend_from_slice(b"? bad\xff.txt\0");
-        assert!(matches!(parse_status_v2(&status), Err(WorkError::Precondition(_))));
+        assert!(matches!(
+            parse_status_v2(&status),
+            Err(WorkError::Precondition(_))
+        ));
     }
 
     #[test]
@@ -1285,12 +1322,20 @@ pub struct RebaseExpect {
 pub fn clone_branch(url: &str, branch: &str, dest: &Path) -> Result<i32> {
     precheck_branch_name(branch).map_err(WorkError::Invalid)?;
     let dest_text = path_str(dest)?;
-    let cwd = dest.parent().ok_or_else(|| {
-        WorkError::Invalid(format!("{} has no parent directory", dest.display()))
-    })?;
+    let cwd = dest
+        .parent()
+        .ok_or_else(|| WorkError::Invalid(format!("{} has no parent directory", dest.display())))?;
     run_git_inherit(
         cwd,
-        &["clone", "--branch", branch, "--single-branch", "--", url, dest_text],
+        &[
+            "clone",
+            "--branch",
+            branch,
+            "--single-branch",
+            "--",
+            url,
+            dest_text,
+        ],
     )
 }
 
@@ -1300,16 +1345,27 @@ pub fn clone_branch(url: &str, branch: &str, dest: &Path) -> Result<i32> {
 pub fn clone_local_copy(source: &Path, branch: &str, dest: &Path, real_url: &str) -> Result<()> {
     precheck_branch_name(branch).map_err(WorkError::Invalid)?;
     if real_url.starts_with('-') {
-        return Err(WorkError::Invalid(format!("{real_url:?} is not a valid repository URL")));
+        return Err(WorkError::Invalid(format!(
+            "{real_url:?} is not a valid repository URL"
+        )));
     }
     let source_text = path_str(source)?;
     let dest_text = path_str(dest)?;
-    let cwd = dest.parent().ok_or_else(|| {
-        WorkError::Invalid(format!("{} has no parent directory", dest.display()))
-    })?;
+    let cwd = dest
+        .parent()
+        .ok_or_else(|| WorkError::Invalid(format!("{} has no parent directory", dest.display())))?;
     run_git_ok(
         cwd,
-        &["clone", "--quiet", "--branch", branch, "--single-branch", "--", source_text, dest_text],
+        &[
+            "clone",
+            "--quiet",
+            "--branch",
+            branch,
+            "--single-branch",
+            "--",
+            source_text,
+            dest_text,
+        ],
         None,
     )?;
     run_git_ok(dest, &["remote", "set-url", "origin", real_url], None)?;
@@ -1319,7 +1375,11 @@ pub fn clone_local_copy(source: &Path, branch: &str, dest: &Path, real_url: &str
 /// What a clone looks like afterwards: the checked-out branch and the URL of `origin`.
 pub fn clone_summary(repo: &Path) -> Result<(Option<String>, Option<String>)> {
     let head = run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"], None, &[])?;
-    let branch = if head.success() { Some(head.stdout_text()) } else { None };
+    let branch = if head.success() {
+        Some(head.stdout_text())
+    } else {
+        None
+    };
     Ok((branch, config_get(repo, "remote.origin.url")?))
 }
 
@@ -1399,7 +1459,10 @@ pub fn rebase_report(root: &Path, expect: &RebaseExpect) -> Result<RebaseReport>
     } else {
         None
     };
-    let remote_ref = format!("refs/remotes/{}/{}", expect.push_remote, expect.upstream_branch);
+    let remote_ref = format!(
+        "refs/remotes/{}/{}",
+        expect.push_remote, expect.upstream_branch
+    );
     Ok(RebaseReport {
         branch: st.branch().map(str::to_string),
         head: rev_parse_opt(&repo.root, "HEAD")?,
@@ -1417,7 +1480,10 @@ pub fn evaluate_report(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
     let mut problems = Vec::new();
     match &r.branch {
         Some(b) if *b == expect.branch => {}
-        Some(b) => problems.push(format!("the current branch is {b}, expected {}", expect.branch)),
+        Some(b) => problems.push(format!(
+            "the current branch is {b}, expected {}",
+            expect.branch
+        )),
         None => problems.push("HEAD is detached".to_string()),
     }
     if let Some(op) = &r.operation {
@@ -1430,13 +1496,19 @@ pub fn evaluate_report(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
     match r.on_top_of_base {
         Some(true) => {}
         Some(false) => problems.push(format!("the branch is not on top of {base}")),
-        None => problems.push(format!("{base} was not found, so the rebase cannot be checked")),
+        None => problems.push(format!(
+            "{base} was not found, so the rebase cannot be checked"
+        )),
     }
     let target = format!("{}/{}", expect.push_remote, expect.upstream_branch);
     match (&r.head, &r.remote_sha) {
         (Some(h), Some(remote)) if h == remote => {}
-        (_, Some(_)) => problems.push(format!("HEAD is not pushed: {target} points at a different commit")),
-        (_, None) => problems.push(format!("{target} was not found, so the push cannot be checked")),
+        (_, Some(_)) => problems.push(format!(
+            "HEAD is not pushed: {target} points at a different commit"
+        )),
+        (_, None) => problems.push(format!(
+            "{target} was not found, so the push cannot be checked"
+        )),
     }
     problems
 }
@@ -1461,7 +1533,11 @@ pub fn report_lines(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
         ),
         format!(
             "Working tree:          {}",
-            if r.tracked_changes { "has uncommitted or unmerged changes" } else { "clean" }
+            if r.tracked_changes {
+                "has uncommitted or unmerged changes"
+            } else {
+                "clean"
+            }
         ),
         format!(
             "On top of {base}: {}",
@@ -1481,7 +1557,9 @@ pub fn report_lines(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
         ),
     ];
     if let Some(note) = &r.fetch_note {
-        lines.push(format!("Note: could not refresh {target} ({note}); the push check may be out of date"));
+        lines.push(format!(
+            "Note: could not refresh {target} ({note}); the push check may be out of date"
+        ));
     }
     lines
 }
@@ -1522,14 +1600,62 @@ mod rebase_report_tests {
     fn every_contradiction_is_reported() {
         let e = expect();
         let cases: Vec<(RebaseReport, &str)> = vec![
-            (RebaseReport { branch: Some("other".into()), ..good() }, "current branch is other"),
-            (RebaseReport { branch: None, ..good() }, "detached"),
-            (RebaseReport { operation: Some("rebase".into()), ..good() }, "rebase is still in progress"),
-            (RebaseReport { tracked_changes: true, ..good() }, "uncommitted or unmerged"),
-            (RebaseReport { on_top_of_base: Some(false), ..good() }, "not on top of origin/main"),
-            (RebaseReport { on_top_of_base: None, ..good() }, "cannot be checked"),
-            (RebaseReport { remote_sha: Some("different".into()), ..good() }, "not pushed"),
-            (RebaseReport { remote_sha: None, ..good() }, "push cannot be checked"),
+            (
+                RebaseReport {
+                    branch: Some("other".into()),
+                    ..good()
+                },
+                "current branch is other",
+            ),
+            (
+                RebaseReport {
+                    branch: None,
+                    ..good()
+                },
+                "detached",
+            ),
+            (
+                RebaseReport {
+                    operation: Some("rebase".into()),
+                    ..good()
+                },
+                "rebase is still in progress",
+            ),
+            (
+                RebaseReport {
+                    tracked_changes: true,
+                    ..good()
+                },
+                "uncommitted or unmerged",
+            ),
+            (
+                RebaseReport {
+                    on_top_of_base: Some(false),
+                    ..good()
+                },
+                "not on top of origin/main",
+            ),
+            (
+                RebaseReport {
+                    on_top_of_base: None,
+                    ..good()
+                },
+                "cannot be checked",
+            ),
+            (
+                RebaseReport {
+                    remote_sha: Some("different".into()),
+                    ..good()
+                },
+                "not pushed",
+            ),
+            (
+                RebaseReport {
+                    remote_sha: None,
+                    ..good()
+                },
+                "push cannot be checked",
+            ),
         ];
         for (report, needle) in cases {
             let problems = evaluate_report(&e, &report).join(" | ");
@@ -1553,8 +1679,14 @@ mod rebase_report_tests {
         let mut report = good();
         report.fetch_note = Some("could not resolve host".into());
         let lines = report_lines(&expect(), &report);
-        assert!(lines[0].contains("feat") && lines[0].contains("1a2b3c4") && lines[0].contains("9f8e7d6"));
-        assert!(lines.iter().any(|l| l.contains("Pushed to origin/feat: yes")));
+        assert!(
+            lines[0].contains("feat")
+                && lines[0].contains("1a2b3c4")
+                && lines[0].contains("9f8e7d6")
+        );
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("Pushed to origin/feat: yes")));
         assert!(lines.iter().any(|l| l.contains("could not resolve host")));
     }
 }
@@ -1567,7 +1699,11 @@ pub fn git_path(root: &Path, name: &str) -> Result<PathBuf> {
     let out = run_git_ok(root, &["rev-parse", "--git-path", name], None)?;
     let text = out.stdout_text();
     let path = PathBuf::from(&text);
-    Ok(if path.is_absolute() { path } else { root.join(path) })
+    Ok(if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    })
 }
 
 /// The URL of `origin` (or of the first remote when there is no `origin`), with any embedded
@@ -1585,7 +1721,9 @@ pub fn remote_url(root: &Path) -> Result<Option<String>> {
     if !out.success() || out.stdout_text().is_empty() {
         return Ok(None);
     }
-    Ok(Some(crate::services::sanitize::strip_url_credentials(&out.stdout_text())))
+    Ok(Some(crate::services::sanitize::strip_url_credentials(
+        &out.stdout_text(),
+    )))
 }
 
 /// The branch the repository's remote calls its default (`refs/remotes/<remote>/HEAD`), if known.
@@ -1606,15 +1744,17 @@ pub fn default_branch(root: &Path) -> Result<Option<String>> {
 /// created. `branch` limits the clone to one branch. A non-zero exit is returned, not raised.
 pub fn clone_captured(url: &str, dest: &Path, branch: Option<&str>) -> Result<GitOutput> {
     if url.trim().is_empty() || url.starts_with('-') {
-        return Err(WorkError::Invalid(format!("{url:?} is not a usable clone URL")));
+        return Err(WorkError::Invalid(format!(
+            "{url:?} is not a usable clone URL"
+        )));
     }
     if let Some(b) = branch {
         precheck_branch_name(b).map_err(WorkError::Invalid)?;
     }
     let dest_text = path_str(dest)?;
-    let parent = dest.parent().ok_or_else(|| {
-        WorkError::Invalid(format!("{} has no parent directory", dest.display()))
-    })?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| WorkError::Invalid(format!("{} has no parent directory", dest.display())))?;
     std::fs::create_dir_all(parent).map_err(io_err(format!("creating {}", parent.display())))?;
     let mut args: Vec<&str> = vec!["clone"];
     if let Some(b) = branch {
@@ -1647,7 +1787,10 @@ pub fn run_git_timeout(
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15")
+        .env(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=15",
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1688,7 +1831,11 @@ pub fn run_git_timeout(
     } else {
         String::from_utf8_lossy(&stderr_bytes).trim().to_string()
     };
-    Ok(GitOutput { code, stdout, stderr })
+    Ok(GitOutput {
+        code,
+        stdout,
+        stderr,
+    })
 }
 
 /// How long network commands (`fetch`) may take before they are abandoned.
@@ -1696,7 +1843,12 @@ pub const NETWORK_TIMEOUT_SECONDS: u64 = 90;
 
 /// `git fetch --prune <remote>` with captured output and a timeout.
 pub fn fetch_captured(root: &Path, remote: &str) -> Result<GitOutput> {
-    run_git_timeout(root, &["fetch", "--prune", "--quiet", remote], &[], NETWORK_TIMEOUT_SECONDS)
+    run_git_timeout(
+        root,
+        &["fetch", "--prune", "--quiet", remote],
+        &[],
+        NETWORK_TIMEOUT_SECONDS,
+    )
 }
 
 /// `git merge --ff-only <rev>`: moves the checked-out branch forward or fails; never creates a
@@ -1709,7 +1861,12 @@ pub fn merge_ff_only(root: &Path, rev: &str) -> Result<GitOutput> {
 /// out anywhere. Git itself refuses a non-fast-forward update.
 pub fn fetch_branch_ff(root: &Path, remote: &str, branch: &str) -> Result<GitOutput> {
     let spec = format!("{branch}:{branch}");
-    run_git_timeout(root, &["fetch", "--quiet", remote, &spec], &[], NETWORK_TIMEOUT_SECONDS)
+    run_git_timeout(
+        root,
+        &["fetch", "--quiet", remote, &spec],
+        &[],
+        NETWORK_TIMEOUT_SECONDS,
+    )
 }
 
 /// Commits only in `left` and only in `right` for `left...right`, as `(left_only, right_only)`.
@@ -1731,12 +1888,26 @@ pub fn is_dirty(root: &Path) -> Result<bool> {
 /// `git worktree add -b <branch> <path> <start>`: a new branch at `start`, checked out in a new
 /// linked working directory at `path` (which must not exist). Objects are shared with the main
 /// repository; nothing is copied by hand.
-pub fn worktree_add_new_branch(root: &Path, path: &Path, branch: &str, start: &str) -> Result<GitOutput> {
+pub fn worktree_add_new_branch(
+    root: &Path,
+    path: &Path,
+    branch: &str,
+    start: &str,
+) -> Result<GitOutput> {
     precheck_branch_name(branch).map_err(WorkError::Invalid)?;
     let path_text = path_str(path)?;
     run_git(
         root,
-        &["worktree", "add", "--no-track", "-b", branch, "--", path_text, start],
+        &[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            branch,
+            "--",
+            path_text,
+            start,
+        ],
         None,
         &[],
     )
@@ -1774,7 +1945,12 @@ pub fn delete_branch_safe(root: &Path, name: &str) -> Result<GitOutput> {
 /// gained commits in the meantime is never removed. Returns whether it was deleted.
 pub fn delete_branch_if_at(root: &Path, branch: &str, expected_sha: &str) -> Result<bool> {
     let refname = format!("refs/heads/{branch}");
-    let out = run_git(root, &["update-ref", "-d", &refname, expected_sha], None, &[])?;
+    let out = run_git(
+        root,
+        &["update-ref", "-d", &refname, expected_sha],
+        None,
+        &[],
+    )?;
     Ok(out.success())
 }
 
@@ -1814,7 +1990,10 @@ mod worktree_tests {
         let text = "worktree /r/main\nHEAD abc\nbranch refs/heads/main\n\nworktree /w/fdz-71/api\nHEAD def\nbranch refs/heads/fdz-71\n\nworktree /w/x\nHEAD 123\ndetached\n";
         let list = parse_worktree_list(text);
         assert_eq!(list.len(), 3);
-        assert_eq!(list[0], (PathBuf::from("/r/main"), Some("main".to_string())));
+        assert_eq!(
+            list[0],
+            (PathBuf::from("/r/main"), Some("main".to_string()))
+        );
         assert_eq!(list[1].1.as_deref(), Some("fdz-71"));
         assert_eq!(list[2].1, None);
     }

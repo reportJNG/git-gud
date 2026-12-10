@@ -90,9 +90,15 @@ pub fn exclude_work_dir(repo: &Path) -> Result<bool> {
         .append(true)
         .open(&exclude)
         .map_err(io_err(format!("opening {}", exclude.display())))?;
-    let prefix = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
-    file.write_all(format!("{prefix}# WORK CLI: task reports and environment notes\n/.work/\n").as_bytes())
-        .map_err(io_err(format!("writing {}", exclude.display())))?;
+    let prefix = if existing.is_empty() || existing.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    file.write_all(
+        format!("{prefix}# WORK CLI: task reports and environment notes\n/.work/\n").as_bytes(),
+    )
+    .map_err(io_err(format!("writing {}", exclude.display())))?;
     Ok(true)
 }
 
@@ -117,7 +123,12 @@ fn sequence_of(name: &str, date: &str) -> Option<u32> {
 
 /// The next free report number for `date` given the existing file names.
 pub fn next_sequence(existing: &[String], date: &str) -> u32 {
-    existing.iter().filter_map(|n| sequence_of(n, date)).max().unwrap_or(0) + 1
+    existing
+        .iter()
+        .filter_map(|n| sequence_of(n, date))
+        .max()
+        .unwrap_or(0)
+        + 1
 }
 
 /// Create the next `<date>-NNN.md` in `<repo>/.work/history/` and return it. Never overwrites: the
@@ -215,13 +226,19 @@ pub fn render(d: &ReportData) -> String {
     out.push_str(&format!("- **Task type:** {}\n", d.task_type));
     let model = match d.actual_model {
         Some(actual) => format!("{actual} (requested: {})", d.requested_model),
-        None => format!("{} (requested; the CLI did not report the model it used)", d.requested_model),
+        None => format!(
+            "{} (requested; the CLI did not report the model it used)",
+            d.requested_model
+        ),
     };
     out.push_str(&format!("- **Model:** {model}\n"));
     if let Some(effort) = d.effort {
         out.push_str(&format!("- **Effort:** {effort}\n"));
     }
-    out.push_str(&format!("- **Repository:** {} (`{}`)\n", d.repo_name, d.repo_path));
+    out.push_str(&format!(
+        "- **Repository:** {} (`{}`)\n",
+        d.repo_name, d.repo_path
+    ));
     out.push_str(&format!("- **Status:** {} — {}\n", d.status, d.reason));
     if let Some(code) = d.exit_code {
         out.push_str(&format!("- **Exit code:** {code}\n"));

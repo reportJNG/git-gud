@@ -21,18 +21,18 @@
 //! | `clock` | UTC timestamps without a date-time dependency. |
 //! | `workspace_plan` | Pure URL parsing, name validation and plan building for `work workspace`. |
 
-pub mod git;
-pub mod github;
 pub mod claude_events;
 pub mod claude_runner;
-pub mod summary;
-pub mod history;
+pub mod clock;
 pub mod db;
-pub mod registry;
-pub mod workspace_store;
+pub mod git;
+pub mod github;
+pub mod history;
 pub mod main_repos;
-pub mod task_workspaces;
+pub mod registry;
 pub mod repo_scan;
 pub mod sanitize;
-pub mod clock;
+pub mod summary;
+pub mod task_workspaces;
 pub mod workspace_plan;
+pub mod workspace_store;

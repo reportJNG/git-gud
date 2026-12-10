@@ -99,11 +99,17 @@ pub struct NewWorkspaceRepo {
 /// error (the folder names are unique).
 pub fn insert_workspace(conn: &Connection, name: &str, path: &str) -> Result<i64> {
     let existing: Option<i64> = conn
-        .query_row("SELECT id FROM workspaces WHERE name = ?1 OR path = ?2", params![name, path], |r| r.get(0))
+        .query_row(
+            "SELECT id FROM workspaces WHERE name = ?1 OR path = ?2",
+            params![name, path],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(db_err("checking for an existing workspace"))?;
     if existing.is_some() {
-        return Err(WorkError::Invalid(format!("a workspace named {name} (or at that path) already exists")));
+        return Err(WorkError::Invalid(format!(
+            "a workspace named {name} (or at that path) already exists"
+        )));
     }
     conn.execute(
         "INSERT INTO workspaces (name, path, status, created_at) VALUES (?1, ?2, 'current', ?3)",
@@ -145,7 +151,8 @@ fn repos_of(conn: &Connection, workspace_id: i64) -> Result<Vec<WorkspaceRepo>> 
             })
         })
         .map_err(db_err("reading workspace repositories"))?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err("reading workspace repositories"))
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err("reading workspace repositories"))
 }
 
 fn workspace_from(conn: &Connection, row: &rusqlite::Row) -> rusqlite::Result<(Workspace, i64)> {
@@ -200,37 +207,53 @@ pub fn find_by_name(conn: &Connection, name: &str) -> Result<Option<Workspace>> 
 /// `(current, old)` counts, calculated from the rows.
 pub fn counts(conn: &Connection) -> Result<(i64, i64)> {
     let count = |status: &str| -> Result<i64> {
-        conn.query_row("SELECT count(*) FROM workspaces WHERE status = ?1", [status], |r| r.get(0))
-            .map_err(db_err("counting workspaces"))
+        conn.query_row(
+            "SELECT count(*) FROM workspaces WHERE status = ?1",
+            [status],
+            |r| r.get(0),
+        )
+        .map_err(db_err("counting workspaces"))
     };
     Ok((count("current")?, count("old")?))
 }
 
 /// Change a workspace's status. Only the row changes; folders and worktrees stay as they are.
 pub fn set_status(conn: &Connection, id: i64, status: Status) -> Result<()> {
-    conn.execute("UPDATE workspaces SET status = ?2 WHERE id = ?1", params![id, status.as_str()])
-        .map_err(db_err("moving a workspace"))?;
+    conn.execute(
+        "UPDATE workspaces SET status = ?2 WHERE id = ?1",
+        params![id, status.as_str()],
+    )
+    .map_err(db_err("moving a workspace"))?;
     Ok(())
 }
 
 /// Record that a workspace was opened now.
 pub fn touch_opened(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute("UPDATE workspaces SET last_opened_at = ?2 WHERE id = ?1", params![id, clock::now_string()])
-        .map_err(db_err("updating a workspace"))?;
+    conn.execute(
+        "UPDATE workspaces SET last_opened_at = ?2 WHERE id = ?1",
+        params![id, clock::now_string()],
+    )
+    .map_err(db_err("updating a workspace"))?;
     Ok(())
 }
 
 /// Rename a workspace row (name and folder path).
 pub fn rename_workspace(conn: &Connection, id: i64, name: &str, path: &str) -> Result<()> {
-    conn.execute("UPDATE workspaces SET name = ?2, path = ?3 WHERE id = ?1", params![id, name, path])
-        .map_err(db_err("renaming a workspace"))?;
+    conn.execute(
+        "UPDATE workspaces SET name = ?2, path = ?3 WHERE id = ?1",
+        params![id, name, path],
+    )
+    .map_err(db_err("renaming a workspace"))?;
     Ok(())
 }
 
 /// Update where a repository's worktree is and which branch it has.
 pub fn update_repo(conn: &Connection, repo_row_id: i64, path: &str, branch: &str) -> Result<()> {
-    conn.execute("UPDATE workspace_repos SET path = ?2, branch = ?3 WHERE id = ?1", params![repo_row_id, path, branch])
-        .map_err(db_err("updating a workspace repository"))?;
+    conn.execute(
+        "UPDATE workspace_repos SET path = ?2, branch = ?3 WHERE id = ?1",
+        params![repo_row_id, path, branch],
+    )
+    .map_err(db_err("updating a workspace repository"))?;
     Ok(())
 }
 
@@ -243,7 +266,8 @@ pub fn delete_repo(conn: &Connection, repo_row_id: i64) -> Result<()> {
 
 /// Delete a workspace row (its repository rows go with it).
 pub fn delete_workspace(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute("DELETE FROM workspaces WHERE id = ?1", [id]).map_err(db_err("removing a workspace"))?;
+    conn.execute("DELETE FROM workspaces WHERE id = ?1", [id])
+        .map_err(db_err("removing a workspace"))?;
     Ok(())
 }
 
@@ -274,7 +298,11 @@ mod tests {
         assert_eq!(ws.repos[0].branch, "fdz-71");
         assert!(ws.last_opened_at.is_none());
         touch_opened(db.conn(), id).unwrap();
-        assert!(get_workspace(db.conn(), id).unwrap().unwrap().last_opened_at.is_some());
+        assert!(get_workspace(db.conn(), id)
+            .unwrap()
+            .unwrap()
+            .last_opened_at
+            .is_some());
     }
 
     #[test]
@@ -298,9 +326,17 @@ mod tests {
         set_status(db.conn(), a, Status::Old).unwrap();
         let moved = get_workspace(db.conn(), a).unwrap().unwrap();
         assert_eq!(moved.status, Status::Old);
-        assert_eq!(moved.repos.len(), 1, "the repositories are untouched by a status change");
+        assert_eq!(
+            moved.repos.len(),
+            1,
+            "the repositories are untouched by a status change"
+        );
         assert_eq!(moved.path, "/w/a");
-        let order: Vec<_> = list_workspaces(db.conn()).unwrap().into_iter().map(|w| w.status).collect();
+        let order: Vec<_> = list_workspaces(db.conn())
+            .unwrap()
+            .into_iter()
+            .map(|w| w.status)
+            .collect();
         assert_eq!(order, [Status::Current, Status::Old, Status::Old]);
     }
 
@@ -310,7 +346,10 @@ mod tests {
         let id = insert_workspace(db.conn(), "fdz-71", "/w/a").unwrap();
         add_repo(db.conn(), id, &repo("API", "fdz-71")).unwrap();
         delete_workspace(db.conn(), id).unwrap();
-        let n: i64 = db.conn().query_row("SELECT count(*) FROM workspace_repos", [], |r| r.get(0)).unwrap();
+        let n: i64 = db
+            .conn()
+            .query_row("SELECT count(*) FROM workspace_repos", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 0);
     }
 

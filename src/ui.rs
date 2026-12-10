@@ -65,7 +65,10 @@ pub fn stdin_is_tty() -> bool {
 pub fn print_progress(event: Progress) {
     match &event {
         Progress::Started { task_id, report } => {
-            info(&format!("Task #{task_id}; the report is saved at {}", report.display()));
+            info(&format!(
+                "Task #{task_id}; the report is saved at {}",
+                report.display()
+            ));
         }
         Progress::Note(note) => warn(note),
         Progress::Model(model) => info(&format!("Model in use: {model}")),
@@ -281,7 +284,10 @@ mod tests {
     #[test]
     fn multiline_stops_at_dot_and_keeps_inner_newlines() {
         let mut r = Cursor::new("first\r\nsecond\n\nfourth\n.\nignored\n");
-        assert_eq!(collect_multiline(&mut r).unwrap(), "first\nsecond\n\nfourth");
+        assert_eq!(
+            collect_multiline(&mut r).unwrap(),
+            "first\nsecond\n\nfourth"
+        );
     }
 
     #[test]

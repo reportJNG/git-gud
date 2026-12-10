@@ -214,7 +214,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let mut p = ScriptedPrompter::new(["opus", "HIGH", "upstream", "develop", "~/ws"]);
-        assert_eq!(run(&args(false, false), &path, &mut p, some_claude()).unwrap(), 0);
+        assert_eq!(
+            run(&args(false, false), &path, &mut p, some_claude()).unwrap(),
+            0
+        );
         let cfg = config::load_from(&path).unwrap();
         assert_eq!(cfg.claude.model, "opus");
         assert_eq!(cfg.claude.effort, "high");
@@ -227,8 +230,9 @@ mod tests {
     fn invalid_answers_are_asked_again() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let mut p =
-            ScriptedPrompter::new(["-bad", "sonnet", "extreme", "medium", "-x", "origin", "", ""]);
+        let mut p = ScriptedPrompter::new([
+            "-bad", "sonnet", "extreme", "medium", "-x", "origin", "", "",
+        ]);
         run(&args(false, false), &path, &mut p, some_claude()).unwrap();
         let cfg = config::load_from(&path).unwrap();
         assert_eq!(cfg.claude.model, "sonnet");
@@ -240,7 +244,11 @@ mod tests {
     fn a_missing_claude_asks_for_its_path_and_rejects_a_missing_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let exe = dir.path().join(if cfg!(windows) { "claude.exe" } else { "claude" });
+        let exe = dir.path().join(if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        });
         std::fs::write(&exe, "").unwrap();
         let mut p = ScriptedPrompter::new([
             "relative/claude".to_string(),
@@ -253,7 +261,10 @@ mod tests {
         ]);
         run(&args(false, false), &path, &mut p, None).unwrap();
         let cfg = config::load_from(&path).unwrap();
-        assert_eq!(cfg.claude.executable.as_deref(), Some(exe.to_string_lossy().as_ref()));
+        assert_eq!(
+            cfg.claude.executable.as_deref(),
+            Some(exe.to_string_lossy().as_ref())
+        );
     }
 
     #[test]
@@ -266,7 +277,13 @@ mod tests {
         assert_eq!(config::load_from(&path).unwrap(), Config::default());
         let backups = std::fs::read_dir(dir.path())
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".bad-"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".bad-")
+            })
             .count();
         assert_eq!(backups, 1);
     }
@@ -276,7 +293,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let mut p = ScriptedPrompter::new(Vec::<String>::new());
-        assert_eq!(run(&args(true, false), &path, &mut p, some_claude()).unwrap(), 0);
+        assert_eq!(
+            run(&args(true, false), &path, &mut p, some_claude()).unwrap(),
+            0
+        );
         assert!(!path.exists());
     }
 }

@@ -55,8 +55,8 @@ use crate::services::workspace_store::{self as store, Status as WsStatus};
 use crate::ui::{self, StdinPrompter};
 
 use app::{
-    App, ConfirmAction, ConfirmState, Effect, HistoryState, InputKind, InputState, Interactive, JobSpec, Mode, PathsForm,
-    Screen, ViewerState,
+    App, ConfirmAction, ConfirmState, Effect, HistoryState, InputKind, InputState, Interactive,
+    JobSpec, Mode, PathsForm, Screen, ViewerState,
 };
 use jobs::{Job, JobContext, JobMsg, Outcome};
 use tree::FileTree;
@@ -124,7 +124,11 @@ struct Ctx {
 }
 
 fn job_context(app: &App, ctx: &Ctx) -> JobContext {
-    JobContext { cfg: ctx.cfg.clone(), repo: app.repo().cloned(), roots: app.roots.clone() }
+    JobContext {
+        cfg: ctx.cfg.clone(),
+        repo: app.repo().cloned(),
+        roots: app.roots.clone(),
+    }
 }
 
 /// Re-read repositories, the selected repository's Git state, the tree, tasks and workspaces.
@@ -133,7 +137,9 @@ fn reload(app: &mut App, ctx: &Ctx) {
     if let Ok(repos) = registry::list_repositories(ctx.db.conn()) {
         app.repos = repos;
     }
-    app.current = selected_id.and_then(|id| app.repos.iter().position(|r| r.id == id)).or(if app.repos.is_empty() { None } else { Some(0) });
+    app.current = selected_id
+        .and_then(|id| app.repos.iter().position(|r| r.id == id))
+        .or(if app.repos.is_empty() { None } else { Some(0) });
     reload_repo_view(app, ctx);
     if let Ok(list) = store::list_workspaces(ctx.db.conn()) {
         app.workspaces = list;
@@ -150,13 +156,29 @@ fn reload_repo_view(app: &mut App, ctx: &Ctx) {
         app.tasks.clear();
         return;
     };
-    let sync = app.repo().map(|r| repo_scan::sync_status(r.deps_fingerprint.as_deref(), repo_scan::fingerprint(Path::new(&r.path)).as_deref()));
+    let sync = app.repo().map(|r| {
+        repo_scan::sync_status(
+            r.deps_fingerprint.as_deref(),
+            repo_scan::fingerprint(Path::new(&r.path)).as_deref(),
+        )
+    });
     app.view = if !root.is_dir() {
-        app::RepoView { error: Some(format!("{} does not exist (press 5 to clone it again)", root.display())), sync, ..Default::default() }
+        app::RepoView {
+            error: Some(format!(
+                "{} does not exist (press 5 to clone it again)",
+                root.display()
+            )),
+            sync,
+            ..Default::default()
+        }
     } else {
         match git::status(&root) {
             Ok(st) => app::RepoView::from_status(&st, sync),
-            Err(e) => app::RepoView { error: Some(e.to_string()), sync, ..Default::default() },
+            Err(e) => app::RepoView {
+                error: Some(e.to_string()),
+                sync,
+                ..Default::default()
+            },
         }
     };
     if app.tree.root != root {
@@ -176,8 +198,16 @@ fn load_history(app: &mut App, ctx: &Ctx) {
         _ => app.history.only_current,
     };
     let repo_filter = if only { app.repo().map(|r| r.id) } else { None };
-    let tasks = if only && repo_filter.is_none() { Vec::new() } else { registry::list_tasks(ctx.db.conn(), repo_filter, 200).unwrap_or_default() };
-    app.history = HistoryState { tasks: tasks.clone(), cursor: 0, only_current: only };
+    let tasks = if only && repo_filter.is_none() {
+        Vec::new()
+    } else {
+        registry::list_tasks(ctx.db.conn(), repo_filter, 200).unwrap_or_default()
+    };
+    app.history = HistoryState {
+        tasks: tasks.clone(),
+        cursor: 0,
+        only_current: only,
+    };
     if let Screen::History(h) = &mut app.screen {
         h.tasks = tasks;
         h.cursor = 0;
@@ -193,7 +223,11 @@ fn read_for_viewer(path: &Path) -> Vec<String> {
     let slice = &bytes[..bytes.len().min(MAX_BYTES)];
     match std::str::from_utf8(slice) {
         Ok(text) => {
-            let mut lines: Vec<String> = text.lines().take(2000).map(|l| l.replace('\t', "    ")).collect();
+            let mut lines: Vec<String> = text
+                .lines()
+                .take(2000)
+                .map(|l| l.replace('\t', "    "))
+                .collect();
             if bytes.len() > MAX_BYTES || text.lines().count() > 2000 {
                 lines.push(String::new());
                 lines.push("… (shortened)".to_string());
@@ -209,7 +243,13 @@ fn read_for_viewer(path: &Path) -> Vec<String> {
 
 fn open_viewer(app: &mut App, title: String, lines: Vec<String>, from_history: bool) {
     let max = lines.len().saturating_sub(1);
-    app.screen = Screen::Viewer(ViewerState { title, lines, scroll: 0, max_scroll: std::cell::Cell::new(max), from_history });
+    app.screen = Screen::Viewer(ViewerState {
+        title,
+        lines,
+        scroll: 0,
+        max_scroll: std::cell::Cell::new(max),
+        from_history,
+    });
 }
 
 // ───────────────────────────── effects ─────────────────────────────
@@ -221,7 +261,13 @@ struct State {
 }
 
 /// Run one effect. Returns `true` when the TUI should end.
-fn execute_effect(effect: Effect, app: &mut App, ctx: &Ctx, state: &mut State, terminal: &mut Term) -> Result<bool> {
+fn execute_effect(
+    effect: Effect,
+    app: &mut App,
+    ctx: &Ctx,
+    state: &mut State,
+    terminal: &mut Term,
+) -> Result<bool> {
     match effect {
         Effect::Quit => return Ok(true),
         Effect::Interactive(which) => run_interactive(which, app, ctx, terminal)?,
@@ -236,7 +282,9 @@ fn execute_effect(effect: Effect, app: &mut App, ctx: &Ctx, state: &mut State, t
             app.current = Some(index);
             app.open_dir = None;
             if let Some(repo) = app.repo().cloned() {
-                let branch = git::status(Path::new(&repo.path)).ok().and_then(|s| s.branch().map(str::to_string));
+                let branch = git::status(Path::new(&repo.path))
+                    .ok()
+                    .and_then(|s| s.branch().map(str::to_string));
                 let _ = registry::touch_opened(ctx.db.conn(), repo.id, branch.as_deref());
             }
             reload_repo_view(app, ctx);
@@ -244,7 +292,10 @@ fn execute_effect(effect: Effect, app: &mut App, ctx: &Ctx, state: &mut State, t
         Effect::AddRepo { input } => add_repo_step(app, input),
         Effect::AddRepoFinish { input, prefix } => add_repo_finish(app, ctx, &input, &prefix),
         Effect::OpenFile(path) => {
-            let title = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let title = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
             open_viewer(app, title, read_for_viewer(&path), false);
         }
         Effect::OpenReport(index) => {
@@ -255,14 +306,29 @@ fn execute_effect(effect: Effect, app: &mut App, ctx: &Ctx, state: &mut State, t
             if let Some(task) = task {
                 let lines = match &task.report_path {
                     Some(p) if Path::new(p).is_file() => read_for_viewer(Path::new(p)),
-                    Some(p) => vec![format!("The report file {p} no longer exists."), "The task is still recorded in the database.".to_string()],
+                    Some(p) => vec![
+                        format!("The report file {p} no longer exists."),
+                        "The task is still recorded in the database.".to_string(),
+                    ],
                     None => vec!["This task has no report file.".to_string()],
                 };
-                open_viewer(app, format!("Task #{} — {} — {}", task.id, task.task_type, task.status), lines, true);
+                open_viewer(
+                    app,
+                    format!("Task #{} — {} — {}", task.id, task.task_type, task.status),
+                    lines,
+                    true,
+                );
             }
         }
         Effect::OpenReportPath(path) => {
-            open_viewer(app, path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), read_for_viewer(&path), false);
+            open_viewer(
+                app,
+                path.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                read_for_viewer(&path),
+                false,
+            );
         }
         Effect::ReloadHistory => load_history(app, ctx),
         Effect::SaveRoots(roots) => save_roots(app, ctx, state, roots),
@@ -271,23 +337,49 @@ fn execute_effect(effect: Effect, app: &mut App, ctx: &Ctx, state: &mut State, t
             Ok(plan) => {
                 let mut lines = vec!["These changes will be made:".to_string(), String::new()];
                 lines.extend(plan.preview());
-                app.screen = Screen::Confirm(ConfirmState { title: format!("Rename {} → {}", plan.old_name, plan.new.name), lines, action: ConfirmAction::Job(JobSpec::RenameWorkspace(plan)) });
+                app.screen = Screen::Confirm(ConfirmState {
+                    title: format!("Rename {} → {}", plan.old_name, plan.new.name),
+                    lines,
+                    action: ConfirmAction::Job(JobSpec::RenameWorkspace(plan)),
+                });
             }
             Err(e) => app.show_result("Rename workspace", false, jobs::error_lines(&e), None),
         },
         Effect::PlanRemove(id) => match tw::plan_remove(&ctx.db, id) {
             Ok(plan) if !plan.blockers.is_empty() => {
-                let mut lines = vec!["Nothing was removed. Fix these first:".to_string(), String::new()];
+                let mut lines = vec![
+                    "Nothing was removed. Fix these first:".to_string(),
+                    String::new(),
+                ];
                 lines.extend(plan.blockers.iter().map(|b| format!("• {b}")));
-                app.show_result(&format!("Remove {}", plan.workspace.name), false, lines, None);
+                app.show_result(
+                    &format!("Remove {}", plan.workspace.name),
+                    false,
+                    lines,
+                    None,
+                );
             }
             Ok(plan) => {
-                let mut lines = vec![format!("Remove the worktrees of {} ({} project(s)).", plan.workspace.name, plan.workspace.repos.len()), "Only clean worktrees are removed, never with force.".to_string()];
+                let mut lines = vec![
+                    format!(
+                        "Remove the worktrees of {} ({} project(s)).",
+                        plan.workspace.name,
+                        plan.workspace.repos.len()
+                    ),
+                    "Only clean worktrees are removed, never with force.".to_string(),
+                ];
                 lines.extend(plan.kept.iter().map(|k| format!("• {k}")));
                 if plan.kept.is_empty() {
-                    lines.push("All branches are merged and will be deleted with their worktrees.".to_string());
+                    lines.push(
+                        "All branches are merged and will be deleted with their worktrees."
+                            .to_string(),
+                    );
                 }
-                app.screen = Screen::Confirm(ConfirmState { title: format!("Remove {}", plan.workspace.name), lines, action: ConfirmAction::Job(JobSpec::RemoveWorkspace(plan)) });
+                app.screen = Screen::Confirm(ConfirmState {
+                    title: format!("Remove {}", plan.workspace.name),
+                    lines,
+                    action: ConfirmAction::Job(JobSpec::RemoveWorkspace(plan)),
+                });
             }
             Err(e) => app.show_result("Remove workspace", false, jobs::error_lines(&e), None),
         },
@@ -297,8 +389,15 @@ fn execute_effect(effect: Effect, app: &mut App, ctx: &Ctx, state: &mut State, t
                 match tw::move_to(&ctx.db, id, target) {
                     Ok(()) => {
                         reload(app, ctx);
-                        let label = if target == WsStatus::Old { "Old" } else { "Current" };
-                        app.say(format!("{} moved to {label}. Nothing on disk changed.", ws.name));
+                        let label = if target == WsStatus::Old {
+                            "Old"
+                        } else {
+                            "Current"
+                        };
+                        app.say(format!(
+                            "{} moved to {label}. Nothing on disk changed.",
+                            ws.name
+                        ));
                     }
                     Err(e) => app.say(e.to_string()),
                 }
@@ -344,7 +443,8 @@ fn add_repo_step(app: &mut App, input: String) {
             app.screen = Screen::Input(InputState {
                 kind: InputKind::AddRepoPrefix { input },
                 title: "Branch prefix".to_string(),
-                hint: "Used for task branches, e.g. fdz → fdz-71 · Enter to skip · Esc cancels".to_string(),
+                hint: "Used for task branches, e.g. fdz → fdz-71 · Enter to skip · Esc cancels"
+                    .to_string(),
                 text: String::new(),
                 multiline: false,
                 error: None,
@@ -367,7 +467,16 @@ fn add_repo_finish(app: &mut App, ctx: &Ctx, input: &str, prefix: &str) {
     };
     match result {
         Ok(repo) => {
-            app.say(format!("Registered #{} {}{}", repo.id, repo.name, if main_repos::looks_like_url(input) { " (press U or restart to clone it)" } else { "" }));
+            app.say(format!(
+                "Registered #{} {}{}",
+                repo.id,
+                repo.name,
+                if main_repos::looks_like_url(input) {
+                    " (press U or restart to clone it)"
+                } else {
+                    ""
+                }
+            ));
             reload(app, ctx);
             if let Some(i) = app.repos.iter().position(|r| r.id == repo.id) {
                 app.current = Some(i);
@@ -406,22 +515,47 @@ fn plan_create(app: &mut App, ctx: &Ctx, state: &mut State, name: String, ids: V
     match tw::plan_create(&ctx.db, &app.roots, &name, &ids) {
         Err(e) => {
             // keep the selection screen's context: show the problems and return to the main screen
-            app.show_result(&format!("Create {name}"), false, jobs::error_lines(&e), None);
+            app.show_result(
+                &format!("Create {name}"),
+                false,
+                jobs::error_lines(&e),
+                None,
+            );
         }
         Ok(plan) => {
             let missing = plan.missing_main();
             if missing.is_empty() {
                 app.start_busy(&format!("Create {name}"));
-                start_job(JobSpec::CreateWorkspace { name, ids, init_missing: false }, app, ctx, state);
+                start_job(
+                    JobSpec::CreateWorkspace {
+                        name,
+                        ids,
+                        init_missing: false,
+                    },
+                    app,
+                    ctx,
+                    state,
+                );
             } else {
                 let mut lines = vec!["These main repositories do not exist yet:".to_string()];
-                lines.extend(missing.iter().map(|p| format!("• {} → {}", p.repo.name, p.repo.path)));
+                lines.extend(
+                    missing
+                        .iter()
+                        .map(|p| format!("• {} → {}", p.repo.name, p.repo.path)),
+                );
                 lines.push(String::new());
-                lines.push("Continue to initialise (clone) them first, then create the workspace.".to_string());
+                lines.push(
+                    "Continue to initialise (clone) them first, then create the workspace."
+                        .to_string(),
+                );
                 app.screen = Screen::Confirm(ConfirmState {
                     title: format!("Create {name}"),
                     lines,
-                    action: ConfirmAction::Job(JobSpec::CreateWorkspace { name, ids, init_missing: true }),
+                    action: ConfirmAction::Job(JobSpec::CreateWorkspace {
+                        name,
+                        ids,
+                        init_missing: true,
+                    }),
                 });
             }
         }
@@ -429,7 +563,12 @@ fn plan_create(app: &mut App, ctx: &Ctx, state: &mut State, name: String, ids: V
 }
 
 /// Leave the TUI, run an interactive command in the plain terminal, and come back.
-fn run_interactive(which: Interactive, app: &mut App, ctx: &Ctx, terminal: &mut Term) -> Result<()> {
+fn run_interactive(
+    which: Interactive,
+    app: &mut App,
+    ctx: &Ctx,
+    terminal: &mut Term,
+) -> Result<()> {
     let dir = app.action_dir();
     restore_terminal();
     let _ = terminal.show_cursor();
@@ -457,13 +596,37 @@ fn run_command(which: Interactive, dir: Option<&Path>, cfg: &Config) -> Result<u
     let mut prompter = StdinPrompter;
     let cwd = match dir {
         Some(d) => d.to_path_buf(),
-        None => std::env::current_dir().map_err(crate::errors::io_err("reading the current directory"))?,
+        None => std::env::current_dir()
+            .map_err(crate::errors::io_err("reading the current directory"))?,
     };
     match which {
-        Interactive::Ship => ship::run(&ShipArgs { branch: None, message: None, yes: false }, cfg, &cwd, &mut prompter),
-        Interactive::Rebase => rebase::run(&RebaseArgs { base: None, base_remote: None, yes: false }, cfg, &cwd, &mut prompter, &github::view_current_pr),
+        Interactive::Ship => ship::run(
+            &ShipArgs {
+                branch: None,
+                message: None,
+                yes: false,
+            },
+            cfg,
+            &cwd,
+            &mut prompter,
+        ),
+        Interactive::Rebase => rebase::run(
+            &RebaseArgs {
+                base: None,
+                base_remote: None,
+                yes: false,
+            },
+            cfg,
+            &cwd,
+            &mut prompter,
+            &github::view_current_pr,
+        ),
         Interactive::Workspace => workspace::run(
-            &WorkspaceArgs { parent: None, no_reuse: false, yes: false },
+            &WorkspaceArgs {
+                parent: None,
+                no_reuse: false,
+                yes: false,
+            },
             cfg,
             &cwd,
             &mut prompter,
@@ -508,7 +671,10 @@ pub fn run(cfg: &Config, initial: Option<i64>) -> Result<u8> {
     let _ = registry::recover_stale_tasks(db.conn());
     let roots = registry::load_roots(db.conn())?;
     let first_run = !registry::roots_configured(db.conn())?;
-    let ctx = Ctx { cfg: cfg.clone(), db };
+    let ctx = Ctx {
+        cfg: cfg.clone(),
+        db,
+    };
 
     let mut app = App::new(roots.clone());
     reload(&mut app, &ctx);
@@ -523,7 +689,10 @@ pub fn run(cfg: &Config, initial: Option<i64>) -> Result<u8> {
         let _ = registry::touch_opened(ctx.db.conn(), repo.id, app.view.branch.as_deref());
     }
 
-    let mut state = State { job: None, first_run };
+    let mut state = State {
+        job: None,
+        first_run,
+    };
     if first_run {
         app.screen = Screen::Paths(PathsForm {
             main_dir: roots.main_dir.to_string_lossy().to_string(),
@@ -549,13 +718,19 @@ pub fn run(cfg: &Config, initial: Option<i64>) -> Result<u8> {
     let mut dirty = true;
     loop {
         if dirty {
-            terminal.draw(|f| view::render(f, &app)).map_err(crate::errors::io_err("drawing the screen"))?;
+            terminal
+                .draw(|f| view::render(f, &app))
+                .map_err(crate::errors::io_err("drawing the screen"))?;
             dirty = false;
         }
         if poll_job(&mut app, &ctx, &mut state) {
             dirty = true;
         }
-        let wait = if app.is_busy() { Duration::from_millis(100) } else { Duration::from_millis(400) };
+        let wait = if app.is_busy() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(400)
+        };
         if event::poll(wait).map_err(crate::errors::io_err("reading the keyboard"))? {
             match event::read().map_err(crate::errors::io_err("reading the keyboard"))? {
                 Event::Key(key) if accept_key(&key, &app) => {
@@ -591,13 +766,23 @@ fn accept_key(key: &KeyEvent, app: &App) -> bool {
         KeyEventKind::Press => true,
         KeyEventKind::Repeat => {
             use ratatui::crossterm::event::KeyCode;
-            let one_shot_screen = matches!(app.screen, Screen::Main | Screen::Confirm(_) | Screen::Select(_) | Screen::Result(_) | Screen::Busy(_));
-            !(one_shot_screen && matches!(key.code, KeyCode::Char(_) | KeyCode::Enter | KeyCode::Esc | KeyCode::Tab))
+            let one_shot_screen = matches!(
+                app.screen,
+                Screen::Main
+                    | Screen::Confirm(_)
+                    | Screen::Select(_)
+                    | Screen::Result(_)
+                    | Screen::Busy(_)
+            );
+            !(one_shot_screen
+                && matches!(
+                    key.code,
+                    KeyCode::Char(_) | KeyCode::Enter | KeyCode::Esc | KeyCode::Tab
+                ))
         }
         KeyEventKind::Release => false,
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -613,7 +798,12 @@ mod tests {
         assert!(!accept_key(&key, &app));
         key.kind = KeyEventKind::Repeat;
         assert!(!accept_key(&key, &app), "a held 1 must not ship twice");
-        let down = KeyEvent { code: KeyCode::Down, modifiers: KeyModifiers::NONE, kind: KeyEventKind::Repeat, state: key.state };
+        let down = KeyEvent {
+            code: KeyCode::Down,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Repeat,
+            state: key.state,
+        };
         assert!(accept_key(&down, &app), "a held arrow keeps scrolling");
     }
 
@@ -631,7 +821,10 @@ mod tests {
         let bin = tmp.path().join("b.bin");
         std::fs::write(&bin, [0u8, 159, 146, 150]).unwrap();
         assert_eq!(read_for_viewer(&bin), ["(binary file: not shown)"]);
-        assert_eq!(read_for_viewer(&tmp.path().join("missing")), ["(this file could not be read)"]);
+        assert_eq!(
+            read_for_viewer(&tmp.path().join("missing")),
+            ["(this file could not be read)"]
+        );
         let empty = tmp.path().join("e.txt");
         std::fs::write(&empty, "").unwrap();
         assert_eq!(read_for_viewer(&empty), ["(empty file)"]);

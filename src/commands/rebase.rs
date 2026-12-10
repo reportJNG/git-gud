@@ -35,7 +35,9 @@ use std::path::{Path, PathBuf};
 use crate::cli::RebaseArgs;
 use crate::config::Config;
 use crate::errors::{io_err, Result, WorkError};
-use crate::services::claude_runner::{self, fill_template, RepoRef, RunRequest, TaskKind, Verification};
+use crate::services::claude_runner::{
+    self, fill_template, RepoRef, RunRequest, TaskKind, Verification,
+};
 use crate::services::db::Db;
 use crate::services::git::{self, RebaseExpect};
 use crate::services::github::{self, PrLookup, PullRequest};
@@ -73,7 +75,8 @@ pub struct RebaseFacts {
 /// task says so explicitly instead of inventing one.
 pub fn build_task(facts: &RebaseFacts) -> Result<String> {
     let pr = facts.pr_url.clone().unwrap_or_else(|| {
-        "not identified by WORK (the GitHub CLI was not available or found no pull request)".to_string()
+        "not identified by WORK (the GitHub CLI was not available or found no pull request)"
+            .to_string()
     });
     fill_template(
         REBASE_TEMPLATE,
@@ -117,9 +120,14 @@ pub struct Preflight {
 pub fn inspect(cwd: &Path) -> Result<Preflight> {
     let repo = git::repo_info(cwd)?;
     let st = git::status(&repo.root)?;
-    let branch = st.branch().map(str::to_string).ok_or(WorkError::DetachedHead)?;
+    let branch = st
+        .branch()
+        .map(str::to_string)
+        .ok_or(WorkError::DetachedHead)?;
     let head = st.oid.clone().ok_or_else(|| {
-        WorkError::Precondition("this repository has no commits yet; there is nothing to rebase".to_string())
+        WorkError::Precondition(
+            "this repository has no commits yet; there is nothing to rebase".to_string(),
+        )
     })?;
     if let Some(op) = git::operation_in_progress(&repo.git_dir) {
         return Err(WorkError::Precondition(format!(
@@ -144,7 +152,10 @@ pub fn inspect(cwd: &Path) -> Result<Preflight> {
             "branch {branch} tracks a local branch, not a remote one"
         )));
     }
-    let upstream_branch = merge.strip_prefix("refs/heads/").unwrap_or(&merge).to_string();
+    let upstream_branch = merge
+        .strip_prefix("refs/heads/")
+        .unwrap_or(&merge)
+        .to_string();
     Ok(Preflight {
         root: repo.root,
         branch,
@@ -234,7 +245,12 @@ fn resolve_base(
 ) -> Result<BaseChoice> {
     if let Some(base) = &args.base {
         git::precheck_branch_name(base).map_err(WorkError::Invalid)?;
-        let remote = choose_base_remote(false, args.base_remote.as_deref(), &pre.push_remote, remotes)?;
+        let remote = choose_base_remote(
+            false,
+            args.base_remote.as_deref(),
+            &pre.push_remote,
+            remotes,
+        )?;
         return Ok(BaseChoice {
             branch: base.clone(),
             remote,
@@ -265,10 +281,17 @@ fn resolve_base(
             let (detection, configured_missing) =
                 git::detect_base(&pre.root, &pre.push_remote, cfg.git.base_branch.as_deref())?;
             if configured_missing {
-                ui::warn("The configured base branch does not exist in this repository; ignoring it.");
+                ui::warn(
+                    "The configured base branch does not exist in this repository; ignoring it.",
+                );
             }
             let branch = git::require_base(detection)?;
-            let remote = choose_base_remote(false, args.base_remote.as_deref(), &pre.push_remote, remotes)?;
+            let remote = choose_base_remote(
+                false,
+                args.base_remote.as_deref(),
+                &pre.push_remote,
+                remotes,
+            )?;
             Ok(BaseChoice {
                 branch,
                 remote,
@@ -316,10 +339,21 @@ pub fn run(
     let pre = inspect(cwd)?;
 
     ui::info(&format!("Repository:  {}", pre.root.display()));
-    ui::info(&format!("Branch:      {}  (HEAD {})", pre.branch, git::short_sha(&pre.head)));
-    ui::info(&format!("Claude:      {} ({})", claude.exe.display(), claude.version));
+    ui::info(&format!(
+        "Branch:      {}  (HEAD {})",
+        pre.branch,
+        git::short_sha(&pre.head)
+    ));
+    ui::info(&format!(
+        "Claude:      {} ({})",
+        claude.exe.display(),
+        claude.version
+    ));
     if !pre.untracked.is_empty() {
-        ui::warn(&format!("{} untracked file(s) are present; Claude may see them:", pre.untracked.len()));
+        ui::warn(&format!(
+            "{} untracked file(s) are present; Claude may see them:",
+            pre.untracked.len()
+        ));
         for p in pre.untracked.iter().take(10) {
             ui::info(&format!("  {p}"));
         }
@@ -377,8 +411,15 @@ pub fn run(
     ));
     match &base.pr {
         Some(pr) => {
-            ui::info(&format!("Base:        {}/{}  (from pull request #{})", base.remote, base.branch, pr.number));
-            ui::info(&format!("PR:          {}  ({})", pr.url, pr.state.to_lowercase()));
+            ui::info(&format!(
+                "Base:        {}/{}  (from pull request #{})",
+                base.remote, base.branch, pr.number
+            ));
+            ui::info(&format!(
+                "PR:          {}  ({})",
+                pr.url,
+                pr.state.to_lowercase()
+            ));
         }
         None => {
             ui::info(&format!("Base:        {}/{}", base.remote, base.branch));
@@ -499,9 +540,18 @@ mod flow_tests {
     #[test]
     fn base_remote_choice() {
         let r = remotes(&["origin", "upstream"]);
-        assert_eq!(choose_base_remote(false, None, "origin", &r).unwrap(), "origin");
-        assert_eq!(choose_base_remote(true, None, "origin", &r).unwrap(), "upstream");
-        assert_eq!(choose_base_remote(true, Some("origin"), "origin", &r).unwrap(), "origin");
+        assert_eq!(
+            choose_base_remote(false, None, "origin", &r).unwrap(),
+            "origin"
+        );
+        assert_eq!(
+            choose_base_remote(true, None, "origin", &r).unwrap(),
+            "upstream"
+        );
+        assert_eq!(
+            choose_base_remote(true, Some("origin"), "origin", &r).unwrap(),
+            "origin"
+        );
         assert!(choose_base_remote(true, None, "origin", &remotes(&["origin"])).is_err());
         assert!(choose_base_remote(false, Some("nope"), "origin", &r).is_err());
     }
@@ -509,9 +559,15 @@ mod flow_tests {
     #[test]
     fn only_an_open_pull_request_for_this_branch_is_accepted() {
         assert!(validate_pr(&pr("OPEN", "feat", false), "feat").is_ok());
-        assert!(validate_pr(&pr("MERGED", "feat", false), "feat").unwrap_err().to_string().contains("MERGED"));
+        assert!(validate_pr(&pr("MERGED", "feat", false), "feat")
+            .unwrap_err()
+            .to_string()
+            .contains("MERGED"));
         assert!(validate_pr(&pr("CLOSED", "feat", false), "feat").is_err());
-        assert!(validate_pr(&pr("OPEN", "other", false), "feat").unwrap_err().to_string().contains("not confident"));
+        assert!(validate_pr(&pr("OPEN", "other", false), "feat")
+            .unwrap_err()
+            .to_string()
+            .contains("not confident"));
     }
 
     #[test]
@@ -587,7 +643,10 @@ mod template_tests {
     fn unknown_and_unclosed_placeholders_are_errors() {
         assert!(fill_template("hello {{NOPE}}", &[("YES", "1")]).is_err());
         assert!(fill_template("hello {{YES", &[("YES", "1")]).is_err());
-        assert_eq!(fill_template("a {{YES}} b {{YES}}", &[("YES", "1")]).unwrap(), "a 1 b 1");
+        assert_eq!(
+            fill_template("a {{YES}} b {{YES}}", &[("YES", "1")]).unwrap(),
+            "a 1 b 1"
+        );
         assert_eq!(fill_template("plain", &[]).unwrap(), "plain");
     }
 

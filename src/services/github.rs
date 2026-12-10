@@ -124,7 +124,9 @@ pub fn view_current_pr(root: &Path) -> PrLookup {
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return PrLookup::NotAvailable("`gh pr view` took longer than 15 seconds".to_string());
+                return PrLookup::NotAvailable(
+                    "`gh pr view` took longer than 15 seconds".to_string(),
+                );
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => return PrLookup::NotAvailable(format!("waiting for gh failed: {e}")),
@@ -177,9 +179,13 @@ mod tests {
         assert!(merged.cross_repository);
 
         // a missing isCrossRepository is treated as false
-        assert!(!parse_pr_json(r#"{"number":2,"url":"u","state":"OPEN","baseRefName":"b","headRefName":"h"}"#)
+        assert!(
+            !parse_pr_json(
+                r#"{"number":2,"url":"u","state":"OPEN","baseRefName":"b","headRefName":"h"}"#
+            )
             .unwrap()
-            .cross_repository);
+            .cross_repository
+        );
     }
 
     #[test]
@@ -214,13 +220,19 @@ mod tests {
             "\"PATCH\"",
             "api.github.com",
         ] {
-            assert!(!production.contains(forbidden), "found {forbidden} in production code");
+            assert!(
+                !production.contains(forbidden),
+                "found {forbidden} in production code"
+            );
         }
     }
 
     #[test]
     fn first_line_picks_the_first_non_empty_line() {
-        assert_eq!(first_line("\n  \n no pull requests found \nmore"), "no pull requests found");
+        assert_eq!(
+            first_line("\n  \n no pull requests found \nmore"),
+            "no pull requests found"
+        );
         assert_eq!(first_line(""), "");
     }
 }

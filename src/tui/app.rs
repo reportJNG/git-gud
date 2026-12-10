@@ -52,14 +52,22 @@ pub enum Interactive {
 /// A background job. The job owns its own database connection and reports through messages.
 #[derive(Debug, Clone)]
 pub enum JobSpec {
-    Agent { prompt: String },
+    Agent {
+        prompt: String,
+    },
     Setup,
-    Sync { repo_id: i64 },
+    Sync {
+        repo_id: i64,
+    },
     /// Initialise missing main repositories, then update all of them (startup).
     Startup,
     /// Update the main repositories now.
     UpdateMain,
-    CreateWorkspace { name: String, ids: Vec<i64>, init_missing: bool },
+    CreateWorkspace {
+        name: String,
+        ids: Vec<i64>,
+        init_missing: bool,
+    },
     RenameWorkspace(RenamePlan),
     RemoveWorkspace(RemovePlan),
 }
@@ -77,9 +85,14 @@ pub enum Effect {
     /// Make repository number `index` (in `App::repos`) the current one.
     SwitchRepo(usize),
     /// First step of adding a repository: a path or a Git URL.
-    AddRepo { input: String },
+    AddRepo {
+        input: String,
+    },
     /// Second step: the branch prefix (may be empty).
-    AddRepoFinish { input: String, prefix: String },
+    AddRepoFinish {
+        input: String,
+        prefix: String,
+    },
     /// Show the contents of a file (from the file tree) in the viewer.
     OpenFile(PathBuf),
     /// Show the saved report of the task at this index of `App::history.tasks`.
@@ -89,12 +102,21 @@ pub enum Effect {
     /// Reload the history list (the filter changed).
     ReloadHistory,
     SaveRoots(Roots),
-    PlanCreate { name: String, ids: Vec<i64> },
-    PlanRename { id: i64, name: String },
+    PlanCreate {
+        name: String,
+        ids: Vec<i64>,
+    },
+    PlanRename {
+        id: i64,
+        name: String,
+    },
     PlanRemove(i64),
     MoveWorkspace(i64),
     /// Mark a workspace opened and use its repository folder as the file tree root.
-    OpenWorkspaceRepo { workspace_id: i64, path: PathBuf },
+    OpenWorkspaceRepo {
+        workspace_id: i64,
+        path: PathBuf,
+    },
 }
 
 // ───────────────────────────── screens ─────────────────────────────
@@ -236,7 +258,11 @@ impl RepoView {
             upstream: st.upstream.clone(),
             ahead: st.ahead,
             behind: st.behind,
-            changes: st.entries.iter().map(|e| (e.label(), e.path.clone())).collect(),
+            changes: st
+                .entries
+                .iter()
+                .map(|e| (e.label(), e.path.clone()))
+                .collect(),
             error: None,
             sync,
         }
@@ -291,7 +317,11 @@ impl App {
             collapsed: HashSet::new(),
             expanded_ws: HashSet::new(),
             ws_cursor: 0,
-            history: HistoryState { tasks: Vec::new(), cursor: 0, only_current: false },
+            history: HistoryState {
+                tasks: Vec::new(),
+                cursor: 0,
+                only_current: false,
+            },
             roots,
             notice: None,
             startup_note: None,
@@ -318,7 +348,12 @@ impl App {
             if self.collapsed.contains(status.as_str()) {
                 continue;
             }
-            for (i, ws) in self.workspaces.iter().enumerate().filter(|(_, w)| w.status == status) {
+            for (i, ws) in self
+                .workspaces
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| w.status == status)
+            {
                 rows.push(WsRow::Workspace(i));
                 if self.expanded_ws.contains(&ws.id) {
                     rows.extend((0..ws.repos.len()).map(|r| WsRow::Repo(i, r)));
@@ -330,7 +365,11 @@ impl App {
 
     /// `(current, old)` workspace counts, calculated from the list.
     pub fn ws_counts(&self) -> (usize, usize) {
-        let current = self.workspaces.iter().filter(|w| w.status == WsStatus::Current).count();
+        let current = self
+            .workspaces
+            .iter()
+            .filter(|w| w.status == WsStatus::Current)
+            .count();
         (current, self.workspaces.len() - current)
     }
 
@@ -347,7 +386,11 @@ impl App {
     pub fn action_dir(&self) -> Option<PathBuf> {
         if self.mode == Mode::Workspaces {
             if let Some(WsRow::Repo(w, r)) = self.ws_rows().get(self.ws_cursor) {
-                return self.workspaces.get(*w).and_then(|ws| ws.repos.get(*r)).map(|r| PathBuf::from(&r.path));
+                return self
+                    .workspaces
+                    .get(*w)
+                    .and_then(|ws| ws.repos.get(*r))
+                    .map(|r| PathBuf::from(&r.path));
             }
         }
         self.root_dir()
@@ -355,7 +398,9 @@ impl App {
 
     /// The folder the file tree shows: an opened worktree, else the current repository.
     pub fn root_dir(&self) -> Option<PathBuf> {
-        self.open_dir.clone().or_else(|| self.repo().map(|r| PathBuf::from(&r.path)))
+        self.open_dir
+            .clone()
+            .or_else(|| self.repo().map(|r| PathBuf::from(&r.path)))
     }
 
     /// Show a message under the header.
@@ -364,8 +409,20 @@ impl App {
     }
 
     /// Show a finished job or a plan result.
-    pub fn show_result(&mut self, title: &str, ok: bool, lines: Vec<String>, report: Option<PathBuf>) {
-        self.screen = Screen::Result(ResultState { title: title.to_string(), ok, lines, scroll: 0, report });
+    pub fn show_result(
+        &mut self,
+        title: &str,
+        ok: bool,
+        lines: Vec<String>,
+        report: Option<PathBuf>,
+    ) {
+        self.screen = Screen::Result(ResultState {
+            title: title.to_string(),
+            ok,
+            lines,
+            scroll: 0,
+            report,
+        });
     }
 
     /// Open the busy screen for a job.
@@ -412,13 +469,18 @@ impl App {
 
     /// Handle one key press. Returns the effects to run, in order.
     pub fn handle_key(&mut self, key: KeyEvent) -> Vec<Effect> {
-        let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl_c =
+            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         self.notice = None;
         match &self.screen {
             Screen::Busy(_) => self.key_busy(key, ctrl_c),
             Screen::Main => self.key_main(key, ctrl_c),
             Screen::Help => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?')) || ctrl_c {
+                if matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?')
+                ) || ctrl_c
+                {
                     self.screen = Screen::Main;
                 }
                 Vec::new()
@@ -491,7 +553,9 @@ impl App {
                 if self.repos.is_empty() {
                     self.say("No repositories are registered yet. Press A to add one.");
                 } else {
-                    self.screen = Screen::Picker { cursor: self.current.unwrap_or(0) };
+                    self.screen = Screen::Picker {
+                        cursor: self.current.unwrap_or(0),
+                    };
                 }
                 return Vec::new();
             }
@@ -500,7 +564,9 @@ impl App {
         let KeyCode::Char(c) = key.code else {
             return Vec::new();
         };
-        if key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            || key.modifiers.contains(KeyModifiers::ALT)
+        {
             return Vec::new();
         }
         match c.to_ascii_lowercase() {
@@ -518,7 +584,10 @@ impl App {
                 } else {
                     self.screen = Screen::Input(InputState {
                         kind: InputKind::AgentPrompt,
-                        title: format!("Claude task for {}", self.repo().map(|r| r.name.as_str()).unwrap_or("")),
+                        title: format!(
+                            "Claude task for {}",
+                            self.repo().map(|r| r.name.as_str()).unwrap_or("")
+                        ),
                         hint: "Enter sends · Ctrl+O new line · Esc cancels".to_string(),
                         text: String::new(),
                         multiline: true,
@@ -563,8 +632,12 @@ impl App {
                             action: ConfirmAction::Job(JobSpec::Sync { repo_id: id }),
                         });
                     }
-                    Some(SyncStatus::NeverPrepared) => self.say("Not prepared yet: press 5 for Claude Project Setup."),
-                    Some(SyncStatus::NoDependencies) => self.say("No dependency manifests found; nothing to synchronise."),
+                    Some(SyncStatus::NeverPrepared) => {
+                        self.say("Not prepared yet: press 5 for Claude Project Setup.")
+                    }
+                    Some(SyncStatus::NoDependencies) => {
+                        self.say("No dependency manifests found; nothing to synchronise.")
+                    }
                     _ => self.say("Dependencies are up to date."),
                 }
                 Vec::new()
@@ -592,7 +665,8 @@ impl App {
                     self.screen = Screen::Input(InputState {
                         kind: InputKind::TaskName,
                         title: "CREATE NEW TASK".to_string(),
-                        hint: "Task name, for example fdz-71 · Enter continues · Esc cancels".to_string(),
+                        hint: "Task name, for example fdz-71 · Enter continues · Esc cancels"
+                            .to_string(),
                         text: String::new(),
                         multiline: false,
                         error: None,
@@ -601,7 +675,11 @@ impl App {
                 Vec::new()
             }
             'w' => {
-                self.mode = if self.mode == Mode::Files { Mode::Workspaces } else { Mode::Files };
+                self.mode = if self.mode == Mode::Files {
+                    Mode::Workspaces
+                } else {
+                    Mode::Files
+                };
                 Vec::new()
             }
             'p' => {
@@ -681,7 +759,13 @@ impl App {
     fn jump(&mut self, to_end: bool) {
         match self.mode {
             Mode::Files => self.tree.jump(to_end),
-            Mode::Workspaces => self.ws_cursor = if to_end { self.ws_rows().len().saturating_sub(1) } else { 0 },
+            Mode::Workspaces => {
+                self.ws_cursor = if to_end {
+                    self.ws_rows().len().saturating_sub(1)
+                } else {
+                    0
+                }
+            }
         }
     }
 
@@ -738,8 +822,15 @@ impl App {
                 }
                 Vec::new()
             }
-            Some(WsRow::Repo(w, r)) => match self.workspaces.get(w).and_then(|ws| ws.repos.get(r).map(|rr| (ws.id, rr.path.clone()))) {
-                Some((workspace_id, path)) => vec![Effect::OpenWorkspaceRepo { workspace_id, path: PathBuf::from(path) }],
+            Some(WsRow::Repo(w, r)) => match self
+                .workspaces
+                .get(w)
+                .and_then(|ws| ws.repos.get(r).map(|rr| (ws.id, rr.path.clone())))
+            {
+                Some((workspace_id, path)) => vec![Effect::OpenWorkspaceRepo {
+                    workspace_id,
+                    path: PathBuf::from(path),
+                }],
                 None => Vec::new(),
             },
             None => Vec::new(),
@@ -748,7 +839,9 @@ impl App {
 
     fn key_picker(&mut self, key: KeyEvent, ctrl_c: bool) -> Vec<Effect> {
         let len = self.repos.len();
-        let Screen::Picker { cursor } = &mut self.screen else { return Vec::new() };
+        let Screen::Picker { cursor } = &mut self.screen else {
+            return Vec::new();
+        };
         match key.code {
             KeyCode::Up => *cursor = cursor.saturating_sub(1),
             KeyCode::Down => *cursor = (*cursor + 1).min(len.saturating_sub(1)),
@@ -766,7 +859,9 @@ impl App {
     }
 
     fn key_history(&mut self, key: KeyEvent, ctrl_c: bool) -> Vec<Effect> {
-        let Screen::History(h) = &mut self.screen else { return Vec::new() };
+        let Screen::History(h) = &mut self.screen else {
+            return Vec::new();
+        };
         match key.code {
             KeyCode::Up => h.cursor = h.cursor.saturating_sub(1),
             KeyCode::Down => h.cursor = (h.cursor + 1).min(h.tasks.len().saturating_sub(1)),
@@ -793,7 +888,9 @@ impl App {
     }
 
     fn key_viewer(&mut self, key: KeyEvent, ctrl_c: bool) -> Vec<Effect> {
-        let Screen::Viewer(v) = &mut self.screen else { return Vec::new() };
+        let Screen::Viewer(v) = &mut self.screen else {
+            return Vec::new();
+        };
         let last = v.max_scroll.get();
         match key.code {
             KeyCode::Up => v.scroll = v.scroll.saturating_sub(1),
@@ -804,7 +901,11 @@ impl App {
             KeyCode::End => v.scroll = last,
             KeyCode::Esc | KeyCode::Char('q') => {
                 let back = v.from_history;
-                self.screen = if back { Screen::History(self.history.clone()) } else { Screen::Main };
+                self.screen = if back {
+                    Screen::History(self.history.clone())
+                } else {
+                    Screen::Main
+                };
             }
             _ if ctrl_c => self.screen = Screen::Main,
             _ => {}
@@ -813,7 +914,9 @@ impl App {
     }
 
     fn key_result(&mut self, key: KeyEvent, ctrl_c: bool) -> Vec<Effect> {
-        let Screen::Result(r) = &mut self.screen else { return Vec::new() };
+        let Screen::Result(r) = &mut self.screen else {
+            return Vec::new();
+        };
         let last = r.lines.len().saturating_sub(1);
         match key.code {
             KeyCode::Up => r.scroll = r.scroll.saturating_sub(1),
@@ -839,7 +942,9 @@ impl App {
     }
 
     fn key_confirm(&mut self, key: KeyEvent, ctrl_c: bool) -> Vec<Effect> {
-        let Screen::Confirm(c) = &self.screen else { return Vec::new() };
+        let Screen::Confirm(c) = &self.screen else {
+            return Vec::new();
+        };
         match key.code {
             KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
                 let ConfirmAction::Job(spec) = c.action.clone();
@@ -864,7 +969,9 @@ impl App {
             self.screen = Screen::Main;
             return Vec::new();
         }
-        let Screen::Input(input) = &mut self.screen else { return Vec::new() };
+        let Screen::Input(input) = &mut self.screen else {
+            return Vec::new();
+        };
         input.error = None;
         match key.code {
             KeyCode::Esc => {
@@ -875,7 +982,9 @@ impl App {
                 input.text.pop();
                 Vec::new()
             }
-            KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) && input.multiline => {
+            KeyCode::Char('o')
+                if key.modifiers.contains(KeyModifiers::CONTROL) && input.multiline =>
+            {
                 input.text.push('\n');
                 Vec::new()
             }
@@ -889,7 +998,9 @@ impl App {
     }
 
     fn submit_input(&mut self) -> Vec<Effect> {
-        let Screen::Input(input) = &mut self.screen else { return Vec::new() };
+        let Screen::Input(input) = &mut self.screen else {
+            return Vec::new();
+        };
         let text = input.text.clone();
         let optional = matches!(input.kind, InputKind::AddRepoPrefix { .. });
         if text.trim().is_empty() && !optional {
@@ -901,10 +1012,15 @@ impl App {
                 self.start_busy("Claude task");
                 vec![Effect::Job(JobSpec::Agent { prompt: text })]
             }
-            InputKind::AddRepo => vec![Effect::AddRepo { input: text.trim().to_string() }],
+            InputKind::AddRepo => vec![Effect::AddRepo {
+                input: text.trim().to_string(),
+            }],
             InputKind::AddRepoPrefix { input: path } => {
                 self.screen = Screen::Main;
-                vec![Effect::AddRepoFinish { input: path, prefix: text.trim().to_string() }]
+                vec![Effect::AddRepoFinish {
+                    input: path,
+                    prefix: text.trim().to_string(),
+                }]
             }
             InputKind::TaskName => match tw::parse_task_name(&text) {
                 Err(e) => {
@@ -915,21 +1031,37 @@ impl App {
                     let items = self
                         .repos
                         .iter()
-                        .map(|r| SelectItem { repo_id: r.id, name: r.name.clone(), prefix: r.branch_prefix.clone(), checked: false })
+                        .map(|r| SelectItem {
+                            repo_id: r.id,
+                            name: r.name.clone(),
+                            prefix: r.branch_prefix.clone(),
+                            checked: false,
+                        })
                         .collect();
-                    self.screen = Screen::Select(SelectState { task: task.name, number: task.number, items, cursor: 0, error: None });
+                    self.screen = Screen::Select(SelectState {
+                        task: task.name,
+                        number: task.number,
+                        items,
+                        cursor: 0,
+                        error: None,
+                    });
                     Vec::new()
                 }
             },
             InputKind::Rename { id } => {
                 self.screen = Screen::Main;
-                vec![Effect::PlanRename { id, name: text.trim().to_string() }]
+                vec![Effect::PlanRename {
+                    id,
+                    name: text.trim().to_string(),
+                }]
             }
         }
     }
 
     fn key_select(&mut self, key: KeyEvent, ctrl_c: bool) -> Vec<Effect> {
-        let Screen::Select(s) = &mut self.screen else { return Vec::new() };
+        let Screen::Select(s) = &mut self.screen else {
+            return Vec::new();
+        };
         s.error = None;
         match key.code {
             KeyCode::Up => s.cursor = s.cursor.saturating_sub(1),
@@ -944,12 +1076,20 @@ impl App {
                 s.items.iter_mut().for_each(|i| i.checked = !all);
             }
             KeyCode::Enter => {
-                let ids: Vec<i64> = s.items.iter().filter(|i| i.checked).map(|i| i.repo_id).collect();
+                let ids: Vec<i64> = s
+                    .items
+                    .iter()
+                    .filter(|i| i.checked)
+                    .map(|i| i.repo_id)
+                    .collect();
                 if ids.is_empty() {
                     s.error = Some("Select at least one project (Space).".to_string());
                     return Vec::new();
                 }
-                return vec![Effect::PlanCreate { name: s.task.clone(), ids }];
+                return vec![Effect::PlanCreate {
+                    name: s.task.clone(),
+                    ids,
+                }];
             }
             KeyCode::Esc => self.screen = Screen::Main,
             _ if ctrl_c => self.screen = Screen::Main,
@@ -959,7 +1099,9 @@ impl App {
     }
 
     fn key_paths(&mut self, key: KeyEvent, ctrl_c: bool) -> Vec<Effect> {
-        let Screen::Paths(f) = &mut self.screen else { return Vec::new() };
+        let Screen::Paths(f) = &mut self.screen else {
+            return Vec::new();
+        };
         f.error = None;
         match key.code {
             KeyCode::Up => f.field = f.field.saturating_sub(1),
@@ -1016,27 +1158,132 @@ pub struct Shortcut {
 
 /// Every shortcut of the main screen. The legend, the help screen and the tests all read this.
 pub const SHORTCUTS: &[Shortcut] = &[
-    Shortcut { key: "↑/↓", what: "Navigate", short: "↑↓ move", workspaces_only: false },
-    Shortcut { key: "Enter", what: "Open / expand", short: "Enter open", workspaces_only: false },
-    Shortcut { key: "Tab", what: "Switch repository", short: "Tab repo", workspaces_only: false },
-    Shortcut { key: "1", what: "Ship", short: "1 ship", workspaces_only: false },
-    Shortcut { key: "2", what: "Claude agent", short: "2 claude", workspaces_only: false },
-    Shortcut { key: "3", what: "Rebase", short: "3 rebase", workspaces_only: false },
-    Shortcut { key: "4", what: "Workspace (clone branches)", short: "4 workspace", workspaces_only: false },
-    Shortcut { key: "5", what: "Claude Project Setup", short: "5 setup", workspaces_only: false },
-    Shortcut { key: "6", what: "Sync dependencies", short: "6 sync", workspaces_only: false },
-    Shortcut { key: "N", what: "New task workspace", short: "N new task", workspaces_only: false },
-    Shortcut { key: "W", what: "Files ⇄ Workspaces", short: "W files/workspaces", workspaces_only: false },
-    Shortcut { key: "R", what: "Rename (workspaces) / refresh (files)", short: "R rename/refresh", workspaces_only: false },
-    Shortcut { key: "M", what: "Move Current ⇄ Old", short: "M move current/old", workspaces_only: true },
-    Shortcut { key: "D", what: "Remove workspace", short: "D remove", workspaces_only: true },
-    Shortcut { key: "U", what: "Update main repositories", short: "U update", workspaces_only: false },
-    Shortcut { key: "P", what: "Directories & update settings", short: "P paths", workspaces_only: false },
-    Shortcut { key: "H", what: "History", short: "H history", workspaces_only: false },
-    Shortcut { key: "A", what: "Add repository", short: "A add", workspaces_only: false },
-    Shortcut { key: "?", what: "Help", short: "? help", workspaces_only: false },
-    Shortcut { key: "Esc", what: "Back / cancel", short: "Esc back", workspaces_only: false },
-    Shortcut { key: "Q", what: "Quit", short: "Q quit", workspaces_only: false },
+    Shortcut {
+        key: "↑/↓",
+        what: "Navigate",
+        short: "↑↓ move",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "Enter",
+        what: "Open / expand",
+        short: "Enter open",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "Tab",
+        what: "Switch repository",
+        short: "Tab repo",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "1",
+        what: "Ship",
+        short: "1 ship",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "2",
+        what: "Claude agent",
+        short: "2 claude",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "3",
+        what: "Rebase",
+        short: "3 rebase",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "4",
+        what: "Workspace (clone branches)",
+        short: "4 workspace",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "5",
+        what: "Claude Project Setup",
+        short: "5 setup",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "6",
+        what: "Sync dependencies",
+        short: "6 sync",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "N",
+        what: "New task workspace",
+        short: "N new task",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "W",
+        what: "Files ⇄ Workspaces",
+        short: "W files/workspaces",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "R",
+        what: "Rename (workspaces) / refresh (files)",
+        short: "R rename/refresh",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "M",
+        what: "Move Current ⇄ Old",
+        short: "M move current/old",
+        workspaces_only: true,
+    },
+    Shortcut {
+        key: "D",
+        what: "Remove workspace",
+        short: "D remove",
+        workspaces_only: true,
+    },
+    Shortcut {
+        key: "U",
+        what: "Update main repositories",
+        short: "U update",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "P",
+        what: "Directories & update settings",
+        short: "P paths",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "H",
+        what: "History",
+        short: "H history",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "A",
+        what: "Add repository",
+        short: "A add",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "?",
+        what: "Help",
+        short: "? help",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "Esc",
+        what: "Back / cancel",
+        short: "Esc back",
+        workspaces_only: false,
+    },
+    Shortcut {
+        key: "Q",
+        what: "Quit",
+        short: "Q quit",
+        workspaces_only: false,
+    },
 ];
 
 #[cfg(test)]
@@ -1095,7 +1342,11 @@ mod tests {
 
     fn app() -> App {
         let mut a = App::new(Roots::defaults());
-        a.repos = vec![repo(1, "fantasy-api", Some("fdz")), repo(2, "fantasy-web-app", Some("fdz")), repo(3, "narqa-app", Some("nrq"))];
+        a.repos = vec![
+            repo(1, "fantasy-api", Some("fdz")),
+            repo(2, "fantasy-web-app", Some("fdz")),
+            repo(3, "narqa-app", Some("nrq")),
+        ];
         a.current = Some(0);
         a
     }
@@ -1117,14 +1368,33 @@ mod tests {
     #[test]
     fn number_keys_start_the_existing_commands() {
         let mut a = app();
-        assert!(matches!(a.handle_key(key('1'))[..], [Effect::Interactive(Interactive::Ship)]));
-        assert!(matches!(a.handle_key(key('3'))[..], [Effect::Interactive(Interactive::Rebase)]));
-        assert!(matches!(a.handle_key(key('4'))[..], [Effect::Interactive(Interactive::Workspace)]));
+        assert!(matches!(
+            a.handle_key(key('1'))[..],
+            [Effect::Interactive(Interactive::Ship)]
+        ));
+        assert!(matches!(
+            a.handle_key(key('3'))[..],
+            [Effect::Interactive(Interactive::Rebase)]
+        ));
+        assert!(matches!(
+            a.handle_key(key('4'))[..],
+            [Effect::Interactive(Interactive::Workspace)]
+        ));
         a.repos.clear();
         a.current = None;
         assert!(a.handle_key(key('1')).is_empty(), "ship needs a repository");
-        assert!(a.notice.as_deref().unwrap().contains("Register a repository"));
-        assert!(matches!(a.handle_key(key('4'))[..], [Effect::Interactive(Interactive::Workspace)]), "workspace needs none");
+        assert!(a
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("Register a repository"));
+        assert!(
+            matches!(
+                a.handle_key(key('4'))[..],
+                [Effect::Interactive(Interactive::Workspace)]
+            ),
+            "workspace needs none"
+        );
     }
 
     #[test]
@@ -1133,7 +1403,10 @@ mod tests {
         assert!(a.handle_key(key('2')).is_empty());
         assert!(matches!(a.screen, Screen::Input(_)));
         for c in "fix the q bug".chars() {
-            assert!(a.handle_key(key(c)).is_empty(), "letters like q and h are text here, not shortcuts");
+            assert!(
+                a.handle_key(key(c)).is_empty(),
+                "letters like q and h are text here, not shortcuts"
+            );
         }
         a.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
         for c in "second line".chars() {
@@ -1141,7 +1414,9 @@ mod tests {
         }
         let effects = a.handle_key(code(KeyCode::Enter));
         match &effects[..] {
-            [Effect::Job(JobSpec::Agent { prompt })] => assert_eq!(prompt, "fix the q bug\nsecond line"),
+            [Effect::Job(JobSpec::Agent { prompt })] => {
+                assert_eq!(prompt, "fix the q bug\nsecond line")
+            }
             other => panic!("{other:?}"),
         }
         assert!(a.is_busy());
@@ -1155,25 +1430,39 @@ mod tests {
         a.handle_key(code(KeyCode::Enter));
         assert!(a.is_busy());
         for c in ['1', '2', '3', '4', '5', '6', 'n', 'u', 'a', 'h', 'q'] {
-            assert!(a.handle_key(key(c)).is_empty(), "{c} must be ignored while busy");
+            assert!(
+                a.handle_key(key(c)).is_empty(),
+                "{c} must be ignored while busy"
+            );
         }
         assert!(a.handle_key(code(KeyCode::Enter)).is_empty());
         assert!(a.is_busy());
         // Esc cancels exactly once
-        assert!(matches!(a.handle_key(code(KeyCode::Esc))[..], [Effect::CancelJob]));
-        assert!(a.handle_key(code(KeyCode::Esc)).is_empty(), "a second Esc does not cancel twice");
+        assert!(matches!(
+            a.handle_key(code(KeyCode::Esc))[..],
+            [Effect::CancelJob]
+        ));
+        assert!(
+            a.handle_key(code(KeyCode::Esc)).is_empty(),
+            "a second Esc does not cancel twice"
+        );
     }
 
     #[test]
     fn setup_asks_first_and_starts_one_job_on_yes() {
         let mut a = app();
         assert!(a.handle_key(key('5')).is_empty());
-        let Screen::Confirm(c) = &a.screen else { panic!() };
+        let Screen::Confirm(c) = &a.screen else {
+            panic!()
+        };
         assert!(c.lines.iter().any(|l| l.contains("never overwritten")));
         assert!(a.handle_key(key('n')).is_empty());
         assert!(matches!(a.screen, Screen::Main));
         a.handle_key(key('5'));
-        assert!(matches!(a.handle_key(key('y'))[..], [Effect::Job(JobSpec::Setup)]));
+        assert!(matches!(
+            a.handle_key(key('y'))[..],
+            [Effect::Job(JobSpec::Setup)]
+        ));
         assert!(a.is_busy());
     }
 
@@ -1189,7 +1478,10 @@ mod tests {
         a.view.sync = Some(SyncStatus::NeedsSync);
         a.handle_key(key('6'));
         assert!(matches!(a.screen, Screen::Confirm(_)));
-        assert!(matches!(a.handle_key(code(KeyCode::Enter))[..], [Effect::Job(JobSpec::Sync { repo_id: 1 })]));
+        assert!(matches!(
+            a.handle_key(code(KeyCode::Enter))[..],
+            [Effect::Job(JobSpec::Sync { repo_id: 1 })]
+        ));
     }
 
     #[test]
@@ -1214,14 +1506,32 @@ mod tests {
         let effects = a.handle_key(key('h'));
         assert!(matches!(effects[..], [Effect::ReloadHistory]));
         assert!(matches!(a.screen, Screen::History(_)));
-        let Screen::History(h) = &mut a.screen else { panic!() };
+        let Screen::History(h) = &mut a.screen else {
+            panic!()
+        };
         h.tasks = vec![Task {
-            id: 1, repository_id: Some(1), repo_name: "x".into(), repo_path: "/x".into(), task_type: "agent".into(),
-            prompt: "p".into(), model: None, started_at: "t".into(), finished_at: None, status: "completed".into(),
-            report_path: Some("/x/.work/history/2026-12-10-001.md".into()), summary_en: None, summary_ar: None,
+            id: 1,
+            repository_id: Some(1),
+            repo_name: "x".into(),
+            repo_path: "/x".into(),
+            task_type: "agent".into(),
+            prompt: "p".into(),
+            model: None,
+            started_at: "t".into(),
+            finished_at: None,
+            status: "completed".into(),
+            report_path: Some("/x/.work/history/2026-12-10-001.md".into()),
+            summary_en: None,
+            summary_ar: None,
         }];
-        assert!(matches!(a.handle_key(code(KeyCode::Enter))[..], [Effect::OpenReport(0)]));
-        assert!(matches!(a.handle_key(code(KeyCode::Tab))[..], [Effect::ReloadHistory]));
+        assert!(matches!(
+            a.handle_key(code(KeyCode::Enter))[..],
+            [Effect::OpenReport(0)]
+        ));
+        assert!(matches!(
+            a.handle_key(code(KeyCode::Tab))[..],
+            [Effect::ReloadHistory]
+        ));
         a.handle_key(code(KeyCode::Esc));
         assert!(matches!(a.screen, Screen::Main));
     }
@@ -1229,15 +1539,25 @@ mod tests {
     #[test]
     fn the_viewer_scrolls_within_bounds_and_returns_to_where_it_came_from() {
         let mut a = app();
-        a.screen = Screen::Viewer(ViewerState { title: "r".into(), lines: (0..50).map(|i| i.to_string()).collect(), scroll: 0, max_scroll: std::cell::Cell::new(49), from_history: true });
+        a.screen = Screen::Viewer(ViewerState {
+            title: "r".into(),
+            lines: (0..50).map(|i| i.to_string()).collect(),
+            scroll: 0,
+            max_scroll: std::cell::Cell::new(49),
+            from_history: true,
+        });
         a.handle_key(code(KeyCode::PageDown));
         a.handle_key(code(KeyCode::PageDown));
         a.handle_key(code(KeyCode::PageDown));
-        let Screen::Viewer(v) = &a.screen else { panic!() };
+        let Screen::Viewer(v) = &a.screen else {
+            panic!()
+        };
         assert_eq!(v.scroll, 49);
         a.handle_key(code(KeyCode::Home));
         a.handle_key(code(KeyCode::Up));
-        let Screen::Viewer(v) = &a.screen else { panic!() };
+        let Screen::Viewer(v) = &a.screen else {
+            panic!()
+        };
         assert_eq!(v.scroll, 0);
         a.handle_key(code(KeyCode::Esc));
         assert!(matches!(a.screen, Screen::History(_)));
@@ -1248,15 +1568,31 @@ mod tests {
         let mut a = app();
         a.handle_key(key('a'));
         assert!(a.handle_key(code(KeyCode::Enter)).is_empty());
-        let Screen::Input(i) = &a.screen else { panic!() };
+        let Screen::Input(i) = &a.screen else {
+            panic!()
+        };
         assert!(i.error.is_some(), "an empty answer is refused");
         for c in "/work/x".chars() {
             a.handle_key(key(c));
         }
-        assert!(matches!(&a.handle_key(code(KeyCode::Enter))[..], [Effect::AddRepo { input }] if input == "/work/x"));
+        assert!(
+            matches!(&a.handle_key(code(KeyCode::Enter))[..], [Effect::AddRepo { input }] if input == "/work/x")
+        );
         // the loop moves on to the prefix prompt
-        a.screen = Screen::Input(InputState { kind: InputKind::AddRepoPrefix { input: "/work/x".into() }, title: "p".into(), hint: String::new(), text: String::new(), multiline: false, error: None });
-        assert!(matches!(&a.handle_key(code(KeyCode::Enter))[..], [Effect::AddRepoFinish { prefix, .. }] if prefix.is_empty()), "the prefix may be skipped");
+        a.screen = Screen::Input(InputState {
+            kind: InputKind::AddRepoPrefix {
+                input: "/work/x".into(),
+            },
+            title: "p".into(),
+            hint: String::new(),
+            text: String::new(),
+            multiline: false,
+            error: None,
+        });
+        assert!(
+            matches!(&a.handle_key(code(KeyCode::Enter))[..], [Effect::AddRepoFinish { prefix, .. }] if prefix.is_empty()),
+            "the prefix may be skipped"
+        );
     }
 
     #[test]
@@ -1267,13 +1603,17 @@ mod tests {
             a.handle_key(key(c));
         }
         a.handle_key(code(KeyCode::Enter));
-        let Screen::Input(i) = &a.screen else { panic!("a name without a number stays on the prompt") };
+        let Screen::Input(i) = &a.screen else {
+            panic!("a name without a number stays on the prompt")
+        };
         assert!(i.error.as_deref().unwrap().contains("task number"));
         for c in "-71".chars() {
             a.handle_key(key(c));
         }
         a.handle_key(code(KeyCode::Enter));
-        let Screen::Select(s) = &a.screen else { panic!() };
+        let Screen::Select(s) = &a.screen else {
+            panic!()
+        };
         assert_eq!((s.task.as_str(), s.number.as_str()), ("fdz-71", "71"));
         assert_eq!(s.items.len(), 3);
         // nothing selected: refused
@@ -1284,13 +1624,21 @@ mod tests {
         a.handle_key(code(KeyCode::Down));
         a.handle_key(key(' '));
         let effects = a.handle_key(code(KeyCode::Enter));
-        assert!(matches!(&effects[..], [Effect::PlanCreate { name, ids }] if name == "fdz-71" && ids == &vec![1, 3]), "{}", effects_debug(&effects));
+        assert!(
+            matches!(&effects[..], [Effect::PlanCreate { name, ids }] if name == "fdz-71" && ids == &vec![1, 3]),
+            "{}",
+            effects_debug(&effects)
+        );
         // select-all toggles
         a.handle_key(key('a'));
-        let Screen::Select(s) = &a.screen else { panic!() };
+        let Screen::Select(s) = &a.screen else {
+            panic!()
+        };
         assert!(s.items.iter().all(|i| i.checked));
         a.handle_key(key('a'));
-        let Screen::Select(s) = &a.screen else { panic!() };
+        let Screen::Select(s) = &a.screen else {
+            panic!()
+        };
         assert!(s.items.iter().all(|i| !i.checked));
         a.handle_key(code(KeyCode::Esc));
         assert!(matches!(a.screen, Screen::Main));
@@ -1299,20 +1647,38 @@ mod tests {
     #[test]
     fn the_workspace_tree_groups_current_and_old_with_dynamic_counts() {
         let mut a = app();
-        a.workspaces = vec![ws(1, "fdz-71", WsStatus::Current, 3), ws(2, "nrq-82", WsStatus::Current, 1), ws(3, "fdz-60", WsStatus::Old, 2)];
+        a.workspaces = vec![
+            ws(1, "fdz-71", WsStatus::Current, 3),
+            ws(2, "nrq-82", WsStatus::Current, 1),
+            ws(3, "fdz-60", WsStatus::Old, 2),
+        ];
         assert_eq!(a.ws_counts(), (2, 1));
         let rows = a.ws_rows();
         assert_eq!(rows[0], WsRow::Header(WsStatus::Current));
-        assert_eq!(rows.len(), 2 + 1 + 1 + 1, "two headers, three workspaces, repos hidden until expanded");
+        assert_eq!(
+            rows.len(),
+            2 + 1 + 1 + 1,
+            "two headers, three workspaces, repos hidden until expanded"
+        );
         a.handle_key(key('w'));
         assert_eq!(a.mode, Mode::Workspaces);
         a.handle_key(code(KeyCode::Down)); // fdz-71
         a.handle_key(code(KeyCode::Enter)); // expand
         assert_eq!(a.ws_rows().len(), 8);
         a.handle_key(code(KeyCode::Down)); // its first repo
-        assert_eq!(a.action_dir().unwrap(), PathBuf::from("/w/fdz-71/p0"), "commands run in the selected worktree");
+        assert_eq!(
+            a.action_dir().unwrap(),
+            PathBuf::from("/w/fdz-71/p0"),
+            "commands run in the selected worktree"
+        );
         let effects = a.handle_key(code(KeyCode::Enter));
-        assert!(matches!(&effects[..], [Effect::OpenWorkspaceRepo { workspace_id: 1, .. }]));
+        assert!(matches!(
+            &effects[..],
+            [Effect::OpenWorkspaceRepo {
+                workspace_id: 1,
+                ..
+            }]
+        ));
         a.handle_key(code(KeyCode::Left)); // collapse back to the workspace row
         assert_eq!(a.ws_rows().len(), 5);
         assert_eq!(a.selected_workspace().unwrap().name, "fdz-71");
@@ -1327,12 +1693,23 @@ mod tests {
         assert!(a.handle_key(key('d')).is_empty());
         assert!(matches!(a.handle_key(key('r'))[..], [Effect::Reload]));
         a.handle_key(key('w'));
-        assert!(a.handle_key(key('m')).is_empty() && a.notice.is_some(), "a header row is not a workspace");
+        assert!(
+            a.handle_key(key('m')).is_empty() && a.notice.is_some(),
+            "a header row is not a workspace"
+        );
         a.handle_key(code(KeyCode::Down));
-        assert!(matches!(a.handle_key(key('m'))[..], [Effect::MoveWorkspace(1)]));
-        assert!(matches!(a.handle_key(key('d'))[..], [Effect::PlanRemove(1)]));
+        assert!(matches!(
+            a.handle_key(key('m'))[..],
+            [Effect::MoveWorkspace(1)]
+        ));
+        assert!(matches!(
+            a.handle_key(key('d'))[..],
+            [Effect::PlanRemove(1)]
+        ));
         assert!(a.handle_key(key('r')).is_empty());
-        let Screen::Input(i) = &a.screen else { panic!() };
+        let Screen::Input(i) = &a.screen else {
+            panic!()
+        };
         assert_eq!(i.text, "fdz-71", "rename starts from the current name");
         for _ in 0..6 {
             a.handle_key(code(KeyCode::Backspace));
@@ -1340,13 +1717,18 @@ mod tests {
         for c in "fdz-72".chars() {
             a.handle_key(key(c));
         }
-        assert!(matches!(&a.handle_key(code(KeyCode::Enter))[..], [Effect::PlanRename { id: 1, name }] if name == "fdz-72"));
+        assert!(
+            matches!(&a.handle_key(code(KeyCode::Enter))[..], [Effect::PlanRename { id: 1, name }] if name == "fdz-72")
+        );
     }
 
     #[test]
     fn category_headers_collapse_and_expand() {
         let mut a = app();
-        a.workspaces = vec![ws(1, "fdz-71", WsStatus::Current, 1), ws(3, "fdz-60", WsStatus::Old, 1)];
+        a.workspaces = vec![
+            ws(1, "fdz-71", WsStatus::Current, 1),
+            ws(3, "fdz-60", WsStatus::Old, 1),
+        ];
         a.handle_key(key('w'));
         assert_eq!(a.ws_rows().len(), 4);
         a.handle_key(code(KeyCode::Enter)); // header: collapse Current
@@ -1359,7 +1741,9 @@ mod tests {
     fn the_paths_form_edits_text_toggles_flags_and_saves() {
         let mut a = app();
         a.handle_key(key('p'));
-        let Screen::Paths(f) = &mut a.screen else { panic!() };
+        let Screen::Paths(f) = &mut a.screen else {
+            panic!()
+        };
         f.main_dir.clear();
         for c in "/data/repo".chars() {
             a.handle_key(key(c));
@@ -1386,7 +1770,10 @@ mod tests {
         assert!(matches!(a.screen, Screen::Help));
         a.handle_key(code(KeyCode::Esc));
         assert!(matches!(a.screen, Screen::Main));
-        assert!(matches!(a.handle_key(key('u'))[..], [Effect::Job(JobSpec::UpdateMain)]));
+        assert!(matches!(
+            a.handle_key(key('u'))[..],
+            [Effect::Job(JobSpec::UpdateMain)]
+        ));
         assert!(a.is_busy());
     }
 
@@ -1407,25 +1794,47 @@ mod tests {
                 a.ws_cursor = 1;
             }
             let effects = a.handle_key(sendable);
-            let changed = !effects.is_empty() || !matches!(a.screen, Screen::Main) || a.notice.is_some() || a.mode != Mode::Files;
-            assert!(changed, "shortcut {} ({}) does nothing", shortcut.key, shortcut.what);
+            let changed = !effects.is_empty()
+                || !matches!(a.screen, Screen::Main)
+                || a.notice.is_some()
+                || a.mode != Mode::Files;
+            assert!(
+                changed,
+                "shortcut {} ({}) does nothing",
+                shortcut.key, shortcut.what
+            );
         }
     }
 
     #[test]
     fn modifier_combinations_are_not_shortcuts() {
         let mut a = app();
-        assert!(a.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT)).is_empty());
-        assert!(a.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)).is_empty());
+        assert!(a
+            .handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT))
+            .is_empty());
+        assert!(a
+            .handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL))
+            .is_empty());
         assert!(matches!(a.screen, Screen::Main));
     }
 
     #[test]
     fn a_result_screen_returns_to_main_and_reloads() {
         let mut a = app();
-        a.show_result("Done", true, vec!["ok".into()], Some(PathBuf::from("/r.md")));
-        assert!(matches!(&a.handle_key(key('o'))[..], [Effect::OpenReportPath(_)]));
-        assert!(matches!(a.handle_key(code(KeyCode::Enter))[..], [Effect::Reload]));
+        a.show_result(
+            "Done",
+            true,
+            vec!["ok".into()],
+            Some(PathBuf::from("/r.md")),
+        );
+        assert!(matches!(
+            &a.handle_key(key('o'))[..],
+            [Effect::OpenReportPath(_)]
+        ));
+        assert!(matches!(
+            a.handle_key(code(KeyCode::Enter))[..],
+            [Effect::Reload]
+        ));
         assert!(matches!(a.screen, Screen::Main));
     }
 
@@ -1446,12 +1855,16 @@ mod tests {
         let mut a = app();
         a.handle_key(key('2'));
         a.paste("line one\r\nline two with q and 1 and n");
-        let Screen::Input(i) = &a.screen else { panic!() };
+        let Screen::Input(i) = &a.screen else {
+            panic!()
+        };
         assert_eq!(i.text, "line one\nline two with q and 1 and n");
         a.handle_key(code(KeyCode::Esc));
         a.handle_key(key('a'));
         a.paste("a\nb");
-        let Screen::Input(i) = &a.screen else { panic!() };
+        let Screen::Input(i) = &a.screen else {
+            panic!()
+        };
         assert_eq!(i.text, "a b", "single-line prompts flatten pasted newlines");
     }
 }

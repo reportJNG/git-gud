@@ -84,7 +84,10 @@ fn str_field(value: &Value, key: &str) -> Option<String> {
 /// The first useful block of an assistant message. A message with several blocks is split by the
 /// caller through [`parse_assistant_blocks`]; `parse_line` returns the first one for simplicity.
 fn assistant_event(value: &Value) -> Event {
-    parse_assistant_blocks(value).into_iter().next().unwrap_or(Event::Other)
+    parse_assistant_blocks(value)
+        .into_iter()
+        .next()
+        .unwrap_or(Event::Other)
 }
 
 /// Every text and tool-use block of an `assistant` event, in order.
@@ -116,7 +119,11 @@ pub fn parse_line_events(line: &str) -> Option<Vec<Event>> {
     }
     if value["type"].as_str() == Some("assistant") {
         let blocks = parse_assistant_blocks(&value);
-        return Some(if blocks.is_empty() { vec![Event::Other] } else { blocks });
+        return Some(if blocks.is_empty() {
+            vec![Event::Other]
+        } else {
+            blocks
+        });
     }
     parse_line(line).map(|e| vec![e])
 }
@@ -152,9 +159,16 @@ fn parse_result(value: &Value) -> ClaudeResult {
 /// A one-line description of a tool's input: the command, path or pattern, cut to
 /// [`SUMMARY_CHARS`] characters. Unknown shapes give an empty string (never the whole payload).
 pub fn summarize_tool_input(input: &Value) -> String {
-    let pick = ["command", "file_path", "path", "pattern", "url", "description"]
-        .iter()
-        .find_map(|key| input.get(*key).and_then(Value::as_str));
+    let pick = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "description",
+    ]
+    .iter()
+    .find_map(|key| input.get(*key).and_then(Value::as_str));
     let Some(text) = pick else {
         return String::new();
     };
@@ -267,7 +281,10 @@ pub fn evaluate(facts: &RunFacts) -> Outcome {
             .map(first_line)
             .filter(|d| !d.is_empty())
             .unwrap_or_else(|| result.subtype.clone());
-        return fail(format!("Claude reported an error ({}): {detail}", result.subtype));
+        return fail(format!(
+            "Claude reported an error ({}): {detail}",
+            result.subtype
+        ));
     }
     if !result.denials.is_empty() {
         return Outcome {
@@ -337,8 +354,13 @@ mod tests {
     #[test]
     fn result_event_is_parsed_with_denials() {
         let line = r#"{"type":"result","subtype":"success","is_error":false,"result":"x","permission_denials":[{"tool_name":"Bash","tool_use_id":"1","tool_input":{"command":"git push --force"}},{"tool_name":"Write","tool_input":{}}]}"#;
-        let Some(Event::Result(r)) = parse_line(line) else { panic!() };
-        assert_eq!(r.denials, vec!["Bash: git push --force".to_string(), "Write".to_string()]);
+        let Some(Event::Result(r)) = parse_line(line) else {
+            panic!()
+        };
+        assert_eq!(
+            r.denials,
+            vec!["Bash: git push --force".to_string(), "Write".to_string()]
+        );
         let r = ok_result();
         assert_eq!(r.text.as_deref(), Some("All done"));
         assert_eq!(r.turns, Some(2));
@@ -350,8 +372,14 @@ mod tests {
         assert_eq!(parse_line("not json"), None);
         assert_eq!(parse_line(""), None);
         assert_eq!(parse_line("[1,2]"), None);
-        assert_eq!(parse_line(r#"{"type":"rate_limit_event"}"#), Some(Event::Other));
-        assert_eq!(parse_line(r#"{"type":"user","message":{}}"#), Some(Event::Other));
+        assert_eq!(
+            parse_line(r#"{"type":"rate_limit_event"}"#),
+            Some(Event::Other)
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"user","message":{}}"#),
+            Some(Event::Other)
+        );
         assert_eq!(parse_line(r#"{"no_type":true}"#), Some(Event::Other));
     }
 
@@ -364,8 +392,18 @@ mod tests {
         assert_eq!(summarize_tool_input(&serde_json::json!({"weird": 1})), "");
     }
 
-    fn facts<'a>(exit: Option<i32>, interrupted: bool, result: Option<&'a ClaudeResult>, stderr: &'a str) -> RunFacts<'a> {
-        RunFacts { exit_code: exit, interrupted, result, stderr }
+    fn facts<'a>(
+        exit: Option<i32>,
+        interrupted: bool,
+        result: Option<&'a ClaudeResult>,
+        stderr: &'a str,
+    ) -> RunFacts<'a> {
+        RunFacts {
+            exit_code: exit,
+            interrupted,
+            result,
+            stderr,
+        }
     }
 
     #[test]
@@ -386,10 +424,18 @@ mod tests {
     #[test]
     fn a_failing_exit_code_wins_over_a_success_result() {
         let r = ok_result();
-        let o = evaluate(&facts(Some(2), false, Some(&r), "\nAuthentication failed\nmore"));
+        let o = evaluate(&facts(
+            Some(2),
+            false,
+            Some(&r),
+            "\nAuthentication failed\nmore",
+        ));
         assert_eq!(o.state, RunState::Failed);
         assert!(o.reason.contains("code 2") && o.reason.contains("Authentication failed"));
-        assert_eq!(evaluate(&facts(None, false, Some(&r), "")).state, RunState::Failed);
+        assert_eq!(
+            evaluate(&facts(None, false, Some(&r), "")).state,
+            RunState::Failed
+        );
     }
 
     #[test]
@@ -403,7 +449,10 @@ mod tests {
         assert!(o.reason.contains("error_during_execution") && o.reason.contains("boom"));
         let mut max_turns = ok_result();
         max_turns.subtype = "error_max_turns".into();
-        assert_eq!(evaluate(&facts(Some(0), false, Some(&max_turns), "")).state, RunState::Failed);
+        assert_eq!(
+            evaluate(&facts(Some(0), false, Some(&max_turns), "")).state,
+            RunState::Failed
+        );
     }
 
     #[test]

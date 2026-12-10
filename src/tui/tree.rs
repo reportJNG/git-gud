@@ -48,7 +48,14 @@ fn read_children(dir: &Path, depth: usize) -> Vec<Node> {
             }
             let path = e.path();
             let is_dir = path.is_dir();
-            Some(Node { path, name, is_dir, depth, expanded: false, filler: false })
+            Some(Node {
+                path,
+                name,
+                is_dir,
+                depth,
+                expanded: false,
+                filler: false,
+            })
         })
         .collect();
     nodes.sort_by(|a, b| {
@@ -74,7 +81,11 @@ fn read_children(dir: &Path, depth: usize) -> Vec<Node> {
 impl FileTree {
     /// A tree showing the top level of `root`.
     pub fn new(root: &Path) -> FileTree {
-        FileTree { root: root.to_path_buf(), nodes: read_children(root, 0), selected: 0 }
+        FileTree {
+            root: root.to_path_buf(),
+            nodes: read_children(root, 0),
+            selected: 0,
+        }
     }
 
     /// The selected row, if any.
@@ -93,7 +104,11 @@ impl FileTree {
 
     /// Select the first or last row.
     pub fn jump(&mut self, to_end: bool) {
-        self.selected = if to_end { self.nodes.len().saturating_sub(1) } else { 0 };
+        self.selected = if to_end {
+            self.nodes.len().saturating_sub(1)
+        } else {
+            0
+        };
     }
 
     /// Expand the selected folder (reading it now) or collapse it. Returns `false` when the
@@ -140,7 +155,10 @@ impl FileTree {
         if depth == 0 {
             return;
         }
-        if let Some(parent) = (0..self.selected).rev().find(|i| self.nodes[*i].depth < depth) {
+        if let Some(parent) = (0..self.selected)
+            .rev()
+            .find(|i| self.nodes[*i].depth < depth)
+        {
             self.selected = parent;
         }
     }
@@ -148,7 +166,12 @@ impl FileTree {
     /// Rebuild the top level (after a repository switch or a refresh), keeping the selection index
     /// where possible and the expansion of top-level folders that were open.
     pub fn reload(&mut self) {
-        let open: Vec<PathBuf> = self.nodes.iter().filter(|n| n.expanded).map(|n| n.path.clone()).collect();
+        let open: Vec<PathBuf> = self
+            .nodes
+            .iter()
+            .filter(|n| n.expanded)
+            .map(|n| n.path.clone())
+            .collect();
         let keep = self.selected;
         *self = FileTree::new(&self.root.clone());
         for path in open {
@@ -178,7 +201,10 @@ mod tests {
     }
 
     fn names(tree: &FileTree) -> Vec<String> {
-        tree.nodes.iter().map(|n| format!("{}{}", "  ".repeat(n.depth), n.name)).collect()
+        tree.nodes
+            .iter()
+            .map(|n| format!("{}{}", "  ".repeat(n.depth), n.name))
+            .collect()
     }
 
     #[test]
@@ -194,13 +220,30 @@ mod tests {
         let mut tree = FileTree::new(tmp.path());
         tree.selected = 1; // src
         assert!(tree.toggle());
-        assert_eq!(names(&tree), ["Alpha", "src", "  inner", "  main.rs", "README.md"]);
+        assert_eq!(
+            names(&tree),
+            ["Alpha", "src", "  inner", "  main.rs", "README.md"]
+        );
         tree.selected = 2; // inner
         assert!(tree.toggle());
-        assert_eq!(names(&tree), ["Alpha", "src", "  inner", "    deep.rs", "  main.rs", "README.md"]);
+        assert_eq!(
+            names(&tree),
+            [
+                "Alpha",
+                "src",
+                "  inner",
+                "    deep.rs",
+                "  main.rs",
+                "README.md"
+            ]
+        );
         tree.selected = 1;
         assert!(tree.toggle());
-        assert_eq!(names(&tree), ["Alpha", "src", "README.md"], "collapsing drops all descendants");
+        assert_eq!(
+            names(&tree),
+            ["Alpha", "src", "README.md"],
+            "collapsing drops all descendants"
+        );
         tree.selected = 2;
         assert!(!tree.toggle(), "a file does not expand");
     }

@@ -177,7 +177,9 @@ impl Db {
             .query_row("PRAGMA quick_check", [], |row| row.get(0))
             .map_err(classify)?;
         if check != "ok" {
-            return Err(OpenFailure::Damaged(format!("integrity check said: {check}")));
+            return Err(OpenFailure::Damaged(format!(
+                "integrity check said: {check}"
+            )));
         }
         migrate(&conn).map_err(|e| match e {
             WorkError::Precondition(_) => OpenFailure::Newer(e),
@@ -285,7 +287,10 @@ fn move_aside(path: &Path) -> Result<PathBuf> {
     for suffix in ["-wal", "-shm"] {
         let side = path.with_file_name(format!("{name}{suffix}"));
         if side.exists() {
-            let _ = fs::rename(&side, path.with_file_name(format!("{name}.corrupt-{ms}{suffix}")));
+            let _ = fs::rename(
+                &side,
+                path.with_file_name(format!("{name}.corrupt-{ms}{suffix}")),
+            );
         }
     }
     Ok(backup)
@@ -312,7 +317,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables, 5);
-        let fk: i64 = db.conn().query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        let fk: i64 = db
+            .conn()
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(fk, 1);
     }
 
@@ -331,7 +339,10 @@ mod tests {
         }
         let db = Db::open_at(&path).unwrap();
         assert!(db.recovered.is_none());
-        let n: i64 = db.conn().query_row("SELECT count(*) FROM repositories", [], |r| r.get(0)).unwrap();
+        let n: i64 = db
+            .conn()
+            .query_row("SELECT count(*) FROM repositories", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 1);
     }
 
@@ -339,7 +350,11 @@ mod tests {
     fn a_garbage_file_is_moved_aside_never_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work.db");
-        fs::write(&path, b"this is definitely not an sqlite database, just text padding").unwrap();
+        fs::write(
+            &path,
+            b"this is definitely not an sqlite database, just text padding",
+        )
+        .unwrap();
         let db = Db::open_at(&path).unwrap();
         let backup = db.recovered.clone().expect("recovery is reported");
         assert!(backup.to_string_lossy().contains("work.db.corrupt-"));
@@ -363,16 +378,28 @@ mod tests {
         assert!(matches!(err, WorkError::Precondition(_)), "{err}");
         assert!(err.to_string().contains("Update WORK"));
         let conn = Connection::open(&path).unwrap();
-        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, 99);
         let n: i64 = conn
-            .query_row("SELECT count(*) FROM sqlite_master WHERE name='keep_me'", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='keep_me'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 1);
         // and nothing was moved aside
         let corrupt = fs::read_dir(dir.path())
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("corrupt"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("corrupt")
+            })
             .count();
         assert_eq!(corrupt, 0);
     }
@@ -385,7 +412,11 @@ mod tests {
         assert!(broken.is_err());
         drop(tx); // rolled back
         let n: i64 = conn
-            .query_row("SELECT count(*) FROM sqlite_master WHERE name='ok_table'", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='ok_table'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 0);
     }

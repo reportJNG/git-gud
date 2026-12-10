@@ -96,7 +96,10 @@ pub fn discover(db: &Db, roots: &Roots) -> Result<Vec<Repository>> {
         return Ok(found);
     }
     for path in repo_scan::find_repositories(&roots.main_dir, 1) {
-        let text = paths::canonical_clean(&path).unwrap_or(path).to_string_lossy().to_string();
+        let text = paths::canonical_clean(&path)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .to_string();
         if registry::find_repository_by_path(db.conn(), &text)?.is_some() {
             continue;
         }
@@ -110,7 +113,8 @@ pub fn discover(db: &Db, roots: &Roots) -> Result<Vec<Repository>> {
 /// Whether `input` looks like a clone URL rather than a folder path.
 pub fn looks_like_url(input: &str) -> bool {
     let t = input.trim();
-    t.contains("://") || (t.contains('@') && t.contains(':') && !t.contains('\\') && !t.starts_with('/'))
+    t.contains("://")
+        || (t.contains('@') && t.contains(':') && !t.contains('\\') && !t.starts_with('/'))
 }
 
 /// A folder name derived from a remote URL (`https://github.com/o/fantasy-api.git` → `fantasy-api`).
@@ -138,7 +142,10 @@ pub fn add_project(
     registry::add_repository(
         db.conn(),
         &NewRepository {
-            name: name.map(str::to_string).filter(|n| !n.trim().is_empty()).unwrap_or(folder),
+            name: name
+                .map(str::to_string)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(folder),
             path: path.to_string_lossy().to_string(),
             remote_url: Some(url),
             default_branch: None,
@@ -164,7 +171,9 @@ pub fn initialize_one(db: &Db, repo: &Repository, offline: bool) -> InitStatus {
             }
             return InitStatus::Present;
         }
-        let empty = fs::read_dir(&path).map(|mut d| d.next().is_none()).unwrap_or(false);
+        let empty = fs::read_dir(&path)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
         if !empty {
             return InitStatus::Failed(format!(
                 "{} exists but is not a Git repository; it was left untouched",
@@ -173,7 +182,9 @@ pub fn initialize_one(db: &Db, repo: &Repository, offline: bool) -> InitStatus {
         }
     }
     let Some(url) = &repo.remote_url else {
-        return InitStatus::Skipped("the folder is missing and no remote URL is registered".to_string());
+        return InitStatus::Skipped(
+            "the folder is missing and no remote URL is registered".to_string(),
+        );
     };
     if offline {
         return InitStatus::Skipped("offline mode: not cloning".to_string());
@@ -190,7 +201,11 @@ pub fn initialize_one(db: &Db, repo: &Repository, offline: bool) -> InitStatus {
         }
         Ok(out) => InitStatus::Failed(format!(
             "git clone of {url} failed: {}",
-            out.stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("unknown error")
+            out.stderr
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("unknown error")
         )),
         Err(e) => InitStatus::Failed(e.to_string()),
     }
@@ -198,7 +213,11 @@ pub fn initialize_one(db: &Db, repo: &Repository, offline: bool) -> InitStatus {
 
 /// First-time (and every-time) initialisation of the main repositories: directories, discovery,
 /// validation and cloning. Never overwrites anything; one failure never stops the rest.
-pub fn initialize(db: &Db, roots: &Roots, on: &mut dyn FnMut(&InitOutcome)) -> Result<Vec<InitOutcome>> {
+pub fn initialize(
+    db: &Db,
+    roots: &Roots,
+    on: &mut dyn FnMut(&InitOutcome),
+) -> Result<Vec<InitOutcome>> {
     prepare_directories(roots)?;
     let mut outcomes = Vec::new();
     for repo in discover(db, roots)? {
@@ -274,7 +293,12 @@ pub struct UpdateOutcome {
 }
 
 fn last_line(text: &str) -> String {
-    text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no details").trim().to_string()
+    text.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no details")
+        .trim()
+        .to_string()
 }
 
 /// Fetch and, only when safe, fast-forward the default branch of one main repository. Never
@@ -289,31 +313,49 @@ pub fn update_main(repo: &Repository) -> UpdateStatus {
 fn update_inner(repo: &Repository) -> Result<UpdateStatus> {
     let path = Path::new(&repo.path);
     let Ok(info) = git::repo_info(path) else {
-        return Ok(UpdateStatus::Skipped("the main repository is missing".to_string()));
+        return Ok(UpdateStatus::Skipped(
+            "the main repository is missing".to_string(),
+        ));
     };
     let root = info.root;
     if let Some(op) = git::operation_in_progress(&info.git_dir) {
         return Ok(UpdateStatus::Skipped(format!("a {op} is in progress")));
     }
     let remotes = git::remotes(&root)?;
-    let Some(remote) = remotes.iter().find(|r| r.as_str() == "origin").or_else(|| remotes.first()).cloned() else {
+    let Some(remote) = remotes
+        .iter()
+        .find(|r| r.as_str() == "origin")
+        .or_else(|| remotes.first())
+        .cloned()
+    else {
         return Ok(UpdateStatus::Skipped("no remote is configured".to_string()));
     };
     let fetch = git::fetch_captured(&root, &remote)?;
     if !fetch.success() {
-        return Ok(UpdateStatus::Failed(format!("fetch failed: {}", last_line(&fetch.stderr))));
+        return Ok(UpdateStatus::Failed(format!(
+            "fetch failed: {}",
+            last_line(&fetch.stderr)
+        )));
     }
     let default = match repo.default_branch.clone().or(git::default_branch(&root)?) {
         Some(d) => d,
-        None => return Ok(UpdateStatus::Skipped("the default branch is unknown".to_string())),
+        None => {
+            return Ok(UpdateStatus::Skipped(
+                "the default branch is unknown".to_string(),
+            ))
+        }
     };
     let remote_ref = format!("refs/remotes/{remote}/{default}");
     let local_ref = format!("refs/heads/{default}");
     if git::rev_parse_opt(&root, &remote_ref)?.is_none() {
-        return Ok(UpdateStatus::Skipped(format!("{remote} has no branch {default}")));
+        return Ok(UpdateStatus::Skipped(format!(
+            "{remote} has no branch {default}"
+        )));
     }
     if git::rev_parse_opt(&root, &local_ref)?.is_none() {
-        return Ok(UpdateStatus::Skipped(format!("there is no local branch {default} to update")));
+        return Ok(UpdateStatus::Skipped(format!(
+            "there is no local branch {default} to update"
+        )));
     }
     let (ahead, behind) = git::ahead_behind(&root, &local_ref, &remote_ref)?;
     if behind == 0 {
@@ -332,13 +374,18 @@ fn update_inner(repo: &Repository) -> Result<UpdateStatus> {
     let st = git::status(&root)?;
     if st.branch() == Some(default.as_str()) {
         if st.has_tracked_changes() {
-            return Ok(UpdateStatus::Skipped("it has uncommitted changes; they are never overwritten".to_string()));
+            return Ok(UpdateStatus::Skipped(
+                "it has uncommitted changes; they are never overwritten".to_string(),
+            ));
         }
         let merged = git::merge_ff_only(&root, &remote_ref)?;
         return Ok(if merged.success() {
             UpdateStatus::Updated(behind)
         } else {
-            UpdateStatus::Skipped(format!("fast-forward refused: {}", last_line(&merged.stderr)))
+            UpdateStatus::Skipped(format!(
+                "fast-forward refused: {}",
+                last_line(&merged.stderr)
+            ))
         });
     }
     // Another branch is checked out: move only the default branch ref (Git refuses anything but a
@@ -347,13 +394,20 @@ fn update_inner(repo: &Repository) -> Result<UpdateStatus> {
     Ok(if moved.success() {
         UpdateStatus::Updated(behind)
     } else {
-        UpdateStatus::Skipped(format!("{default} could not be fast-forwarded: {}", last_line(&moved.stderr)))
+        UpdateStatus::Skipped(format!(
+            "{default} could not be fast-forwarded: {}",
+            last_line(&moved.stderr)
+        ))
     })
 }
 
 /// Update every registered main repository, one after another. Honours offline mode. The caller
 /// decides whether `auto_update` is on (the TUI's manual update ignores it).
-pub fn update_all(db: &Db, roots: &Roots, on: &mut dyn FnMut(&UpdateOutcome)) -> Result<Vec<UpdateOutcome>> {
+pub fn update_all(
+    db: &Db,
+    roots: &Roots,
+    on: &mut dyn FnMut(&UpdateOutcome),
+) -> Result<Vec<UpdateOutcome>> {
     let mut repos = registry::list_repositories(db.conn())?;
     repos.sort_by_key(|r| r.id);
     let mut outcomes = Vec::new();
@@ -363,7 +417,11 @@ pub fn update_all(db: &Db, roots: &Roots, on: &mut dyn FnMut(&UpdateOutcome)) ->
         } else {
             update_main(&repo)
         };
-        let outcome = UpdateOutcome { repo_id: repo.id, name: repo.name.clone(), status };
+        let outcome = UpdateOutcome {
+            repo_id: repo.id,
+            name: repo.name.clone(),
+            status,
+        };
         on(&outcome);
         outcomes.push(outcome);
     }
@@ -386,7 +444,10 @@ mod tests {
 
     #[test]
     fn folder_names_come_from_the_url() {
-        assert_eq!(name_from_url("https://github.com/o/fantasy-api.git"), "fantasy-api");
+        assert_eq!(
+            name_from_url("https://github.com/o/fantasy-api.git"),
+            "fantasy-api"
+        );
         assert_eq!(name_from_url("git@github.com:o/narqa-app.git"), "narqa-app");
         assert_eq!(name_from_url("https://github.com/o/al-hirak/"), "al-hirak");
     }
@@ -395,7 +456,10 @@ mod tests {
     fn statuses_have_labels_and_notes() {
         assert_eq!(InitStatus::Cloned.label(), "cloned");
         assert_eq!(InitStatus::Failed("x".into()).note(), "x");
-        assert_eq!(UpdateStatus::Updated(3).note(), "fast-forwarded by 3 commit(s)");
+        assert_eq!(
+            UpdateStatus::Updated(3).note(),
+            "fast-forwarded by 3 commit(s)"
+        );
         assert_eq!(UpdateStatus::Skipped("dirty".into()).label(), "skipped");
     }
 }
