@@ -21,6 +21,7 @@
 
 pub mod app;
 pub mod jobs;
+pub mod theme;
 pub mod tree;
 pub mod view;
 
