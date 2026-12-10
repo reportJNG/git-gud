@@ -104,3 +104,65 @@ fn find_example() -> PathBuf {
         .cloned()
         .unwrap_or_else(|| panic!("fake_claude was not found (looked in {candidates:?}): run `cargo test` or `cargo build --example fake_claude` first"))
 }
+
+use git_gud::services::db::Db;
+use git_gud::services::registry::{Repository, Roots};
+
+/// Main/working roots, remotes and a database in one temporary folder.
+pub struct Fixture {
+    pub tmp: tempfile::TempDir,
+    pub roots: Roots,
+    pub db: Db,
+}
+
+impl Fixture {
+    pub fn new() -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots {
+            main_dir: tmp.path().join("repo"),
+            working_dir: tmp.path().join("working"),
+            auto_update: true,
+            offline: false,
+        };
+        fs::create_dir_all(&roots.main_dir).unwrap();
+        fs::create_dir_all(&roots.working_dir).unwrap();
+        Fixture { tmp, roots, db: Db::open_memory().unwrap() }
+    }
+
+    /// The bare remote of project `name`.
+    pub fn remote(&self, name: &str) -> PathBuf {
+        self.tmp.path().join("remotes").join(format!("{name}.git"))
+    }
+
+    /// Create a project with a bare remote and a main repository in the main directory, push
+    /// `main`, and register it with `prefix`.
+    pub fn project(&self, name: &str, prefix: Option<&str>) -> Repository {
+        let remote = self.remote(name);
+        fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "--bare", "-b", "main"]);
+        let path = self.roots.main_dir.join(name);
+        fs::create_dir_all(&path).unwrap();
+        git(&path, &["init", "-q", "-b", "main"]);
+        git(&path, &["config", "user.name", "Test"]);
+        git(&path, &["config", "user.email", "test@example.com"]);
+        git(&path, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        fs::write(path.join("README.md"), format!("{name}\n")).unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-q", "-m", "init"]);
+        git(&path, &["push", "-q", "-u", "origin", "main"]);
+        git(&path, &["remote", "set-head", "origin", "main"]);
+        git_gud::repo::register(&self.db, &path, None, prefix, None).unwrap()
+    }
+
+    /// Push a new commit to the remote of `name` from a throwaway clone.
+    pub fn advance_remote(&self, name: &str, file: &str) {
+        let clone = self.tmp.path().join(format!("pusher-{name}-{file}"));
+        git(self.tmp.path(), &["clone", "-q", self.remote(name).to_str().unwrap(), clone.to_str().unwrap()]);
+        git(&clone, &["config", "user.name", "Other"]);
+        git(&clone, &["config", "user.email", "other@example.com"]);
+        fs::write(clone.join(file), "remote change\n").unwrap();
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "-q", "-m", &format!("remote {file}")]);
+        git(&clone, &["push", "-q", "origin", "main"]);
+    }
+}

@@ -574,3 +574,150 @@ mod tests {
         assert_eq!(name_from_path(Path::new("/")), "/");
     }
 }
+
+// ───────────────────────────── settings and directory roots ─────────────────────────────
+
+/// A stored setting, if any.
+pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
+        .optional()
+        .map_err(db_err("reading a setting"))
+}
+
+/// Store a setting (replacing any previous value).
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(db_err("saving a setting"))?;
+    Ok(())
+}
+
+const KEY_MAIN_DIR: &str = "main_repos_dir";
+const KEY_WORKING_DIR: &str = "working_dir";
+const KEY_AUTO_UPDATE: &str = "auto_update";
+const KEY_OFFLINE: &str = "offline";
+const KEY_ROOTS_CONFIGURED: &str = "roots_configured";
+
+/// The two directory roots and the startup-update switches. Stored in the `settings` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Roots {
+    /// Where the permanent main copies of all projects live (default `~/Work/repo`).
+    pub main_dir: std::path::PathBuf,
+    /// Where one folder per task is created (default `~/Work/working`).
+    pub working_dir: std::path::PathBuf,
+    /// Fetch and fast-forward the main repositories when WORK starts (default on).
+    pub auto_update: bool,
+    /// Never touch the network (default off).
+    pub offline: bool,
+}
+
+impl Roots {
+    /// The defaults under the user's home directory (or the current directory without one).
+    pub fn defaults() -> Roots {
+        let home = crate::paths::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        Roots {
+            main_dir: home.join("Work").join("repo"),
+            working_dir: home.join("Work").join("working"),
+            auto_update: true,
+            offline: false,
+        }
+    }
+}
+
+/// Whether the user has confirmed the two directories (first-launch question answered).
+pub fn roots_configured(conn: &Connection) -> Result<bool> {
+    Ok(get_setting(conn, KEY_ROOTS_CONFIGURED)?.is_some())
+}
+
+/// The stored roots, each falling back to its default.
+pub fn load_roots(conn: &Connection) -> Result<Roots> {
+    let defaults = Roots::defaults();
+    let flag = |key: &str, default: bool| -> Result<bool> {
+        Ok(get_setting(conn, key)?.map(|v| v == "true").unwrap_or(default))
+    };
+    Ok(Roots {
+        main_dir: get_setting(conn, KEY_MAIN_DIR)?.map(Into::into).unwrap_or(defaults.main_dir),
+        working_dir: get_setting(conn, KEY_WORKING_DIR)?.map(Into::into).unwrap_or(defaults.working_dir),
+        auto_update: flag(KEY_AUTO_UPDATE, defaults.auto_update)?,
+        offline: flag(KEY_OFFLINE, defaults.offline)?,
+    })
+}
+
+/// Why two roots cannot be used together, or `None`. Both must be absolute, different, and
+/// neither may be inside the other (a worktree folder must never end up inside a main repository).
+pub fn roots_problem(main_dir: &Path, working_dir: &Path) -> Option<String> {
+    if !main_dir.is_absolute() || !working_dir.is_absolute() {
+        return Some("both directories must be absolute paths".to_string());
+    }
+    let (a, b) = (path_key(&main_dir.to_string_lossy()), path_key(&working_dir.to_string_lossy()));
+    if a == b {
+        return Some("the main repositories and the working directories must be different folders".to_string());
+    }
+    if b.starts_with(&format!("{a}/")) || a.starts_with(&format!("{b}/")) {
+        return Some("neither directory may be inside the other".to_string());
+    }
+    None
+}
+
+/// Validate and store the roots, and mark the first-launch question as answered. Nothing is
+/// created on disk here.
+pub fn save_roots(conn: &Connection, roots: &Roots) -> Result<()> {
+    if let Some(problem) = roots_problem(&roots.main_dir, &roots.working_dir) {
+        return Err(WorkError::Invalid(problem));
+    }
+    set_setting(conn, KEY_MAIN_DIR, &roots.main_dir.to_string_lossy())?;
+    set_setting(conn, KEY_WORKING_DIR, &roots.working_dir.to_string_lossy())?;
+    set_setting(conn, KEY_AUTO_UPDATE, if roots.auto_update { "true" } else { "false" })?;
+    set_setting(conn, KEY_OFFLINE, if roots.offline { "true" } else { "false" })?;
+    set_setting(conn, KEY_ROOTS_CONFIGURED, "true")
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use crate::services::db::Db;
+
+    #[test]
+    fn roots_default_then_persist() {
+        let db = Db::open_memory().unwrap();
+        assert!(!roots_configured(db.conn()).unwrap());
+        let defaults = load_roots(db.conn()).unwrap();
+        assert!(defaults.main_dir.ends_with("Work/repo") || defaults.main_dir.ends_with("Work\\repo"));
+        assert!(defaults.auto_update && !defaults.offline);
+        let base = std::env::temp_dir();
+        let custom = Roots {
+            main_dir: base.join("a-main"),
+            working_dir: base.join("a-working"),
+            auto_update: false,
+            offline: true,
+        };
+        save_roots(db.conn(), &custom).unwrap();
+        assert!(roots_configured(db.conn()).unwrap());
+        assert_eq!(load_roots(db.conn()).unwrap(), custom);
+    }
+
+    #[test]
+    fn unusable_root_combinations_are_rejected() {
+        let base = std::env::temp_dir();
+        assert!(roots_problem(&base.join("x"), &base.join("x")).is_some());
+        assert!(roots_problem(&base.join("x"), &base.join("x").join("y")).is_some());
+        assert!(roots_problem(&base.join("x").join("y"), &base.join("x")).is_some());
+        assert!(roots_problem(Path::new("relative"), &base).is_some());
+        assert!(roots_problem(&base.join("repo"), &base.join("working")).is_none());
+        let db = Db::open_memory().unwrap();
+        let bad = Roots { main_dir: base.join("x"), working_dir: base.join("x"), auto_update: true, offline: false };
+        assert!(save_roots(db.conn(), &bad).is_err());
+        assert!(!roots_configured(db.conn()).unwrap());
+    }
+
+    #[test]
+    fn settings_replace_their_value() {
+        let db = Db::open_memory().unwrap();
+        set_setting(db.conn(), "k", "1").unwrap();
+        set_setting(db.conn(), "k", "2").unwrap();
+        assert_eq!(get_setting(db.conn(), "k").unwrap().as_deref(), Some("2"));
+        assert_eq!(get_setting(db.conn(), "missing").unwrap(), None);
+    }
+}

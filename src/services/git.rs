@@ -1628,3 +1628,194 @@ pub fn clone_captured(url: &str, dest: &Path, branch: Option<&str>) -> Result<Gi
 pub fn head_commit(root: &Path) -> Result<Option<String>> {
     rev_parse_opt(root, "HEAD")
 }
+
+// ───────────────────────────── main repositories and task worktrees ─────────────────────────────
+
+/// Like [`run_git`] but the process is killed after `seconds`; a timed-out command comes back as
+/// exit code `-1` with `timed out after N s` as its standard error. Used for everything that talks
+/// to a remote, so an unreachable server can never hang WORK. Credential prompts are disabled.
+pub fn run_git_timeout(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    seconds: u64,
+) -> Result<GitOutput> {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .current_dir(cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    let mut child = cmd.spawn().map_err(spawn_error)?;
+    let mut out = child.stdout.take().expect("piped");
+    let mut err = child.stderr.take().expect("piped");
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out.read_to_end(&mut buf);
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = err.read_to_end(&mut buf);
+        buf
+    });
+    let started = Instant::now();
+    let mut timed_out = false;
+    let code = loop {
+        if let Some(status) = child.try_wait().map_err(io_err("waiting for git"))? {
+            break status.code().unwrap_or(-1);
+        }
+        if started.elapsed() > Duration::from_secs(seconds) {
+            let _ = child.kill();
+            let _ = child.wait();
+            timed_out = true;
+            break -1;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr_bytes = err_thread.join().unwrap_or_default();
+    let stderr = if timed_out {
+        format!("timed out after {seconds} s")
+    } else {
+        String::from_utf8_lossy(&stderr_bytes).trim().to_string()
+    };
+    Ok(GitOutput { code, stdout, stderr })
+}
+
+/// How long network commands (`fetch`) may take before they are abandoned.
+pub const NETWORK_TIMEOUT_SECONDS: u64 = 90;
+
+/// `git fetch --prune <remote>` with captured output and a timeout.
+pub fn fetch_captured(root: &Path, remote: &str) -> Result<GitOutput> {
+    run_git_timeout(root, &["fetch", "--prune", "--quiet", remote], &[], NETWORK_TIMEOUT_SECONDS)
+}
+
+/// `git merge --ff-only <rev>`: moves the checked-out branch forward or fails; never creates a
+/// merge commit and never touches local changes that conflict (Git refuses instead).
+pub fn merge_ff_only(root: &Path, rev: &str) -> Result<GitOutput> {
+    run_git(root, &["merge", "--ff-only", "--quiet", rev], None, &[])
+}
+
+/// `git fetch <remote> <branch>:<branch>` — fast-forwards a local branch that is **not** checked
+/// out anywhere. Git itself refuses a non-fast-forward update.
+pub fn fetch_branch_ff(root: &Path, remote: &str, branch: &str) -> Result<GitOutput> {
+    let spec = format!("{branch}:{branch}");
+    run_git_timeout(root, &["fetch", "--quiet", remote, &spec], &[], NETWORK_TIMEOUT_SECONDS)
+}
+
+/// Commits only in `left` and only in `right` for `left...right`, as `(left_only, right_only)`.
+pub fn ahead_behind(root: &Path, left: &str, right: &str) -> Result<(u64, u64)> {
+    let range = format!("{left}...{right}");
+    let out = run_git_ok(root, &["rev-list", "--left-right", "--count", &range], None)?;
+    let text = out.stdout_text();
+    let mut parts = text.split_whitespace();
+    let a = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let b = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    Ok((a, b))
+}
+
+/// `true` when `git status` shows anything at all (tracked changes or untracked files).
+pub fn is_dirty(root: &Path) -> Result<bool> {
+    Ok(!status(root)?.entries.is_empty())
+}
+
+/// `git worktree add -b <branch> <path> <start>`: a new branch at `start`, checked out in a new
+/// linked working directory at `path` (which must not exist). Objects are shared with the main
+/// repository; nothing is copied by hand.
+pub fn worktree_add_new_branch(root: &Path, path: &Path, branch: &str, start: &str) -> Result<GitOutput> {
+    precheck_branch_name(branch).map_err(WorkError::Invalid)?;
+    let path_text = path_str(path)?;
+    run_git(
+        root,
+        &["worktree", "add", "--no-track", "-b", branch, "--", path_text, start],
+        None,
+        &[],
+    )
+}
+
+/// `git worktree remove <path>` **without** `--force`: Git refuses when the worktree has changes.
+pub fn worktree_remove(root: &Path, path: &Path) -> Result<GitOutput> {
+    let path_text = path_str(path)?;
+    run_git(root, &["worktree", "remove", "--", path_text], None, &[])
+}
+
+/// `git worktree move <from> <to>`.
+pub fn worktree_move(root: &Path, from: &Path, to: &Path) -> Result<GitOutput> {
+    let (a, b) = (path_str(from)?, path_str(to)?);
+    run_git(root, &["worktree", "move", "--", a, b], None, &[])
+}
+
+/// `git worktree prune`: forget worktrees whose directory is gone.
+pub fn worktree_prune(root: &Path) -> Result<GitOutput> {
+    run_git(root, &["worktree", "prune"], None, &[])
+}
+
+/// `git branch -m <old> <new>` (works for a branch checked out in a linked worktree).
+pub fn branch_rename(root: &Path, old: &str, new: &str) -> Result<GitOutput> {
+    precheck_branch_name(new).map_err(WorkError::Invalid)?;
+    run_git(root, &["branch", "-m", "--", old, new], None, &[])
+}
+
+/// `git branch -d <name>`: deletes only a branch that is fully merged; Git refuses otherwise.
+pub fn delete_branch_safe(root: &Path, name: &str) -> Result<GitOutput> {
+    run_git(root, &["branch", "-d", "--", name], None, &[])
+}
+
+/// Delete `refs/heads/<branch>` only while it still points at `expected_sha`, so a branch that
+/// gained commits in the meantime is never removed. Returns whether it was deleted.
+pub fn delete_branch_if_at(root: &Path, branch: &str, expected_sha: &str) -> Result<bool> {
+    let refname = format!("refs/heads/{branch}");
+    let out = run_git(root, &["update-ref", "-d", &refname, expected_sha], None, &[])?;
+    Ok(out.success())
+}
+
+/// The worktrees of `root` (from `worktree list --porcelain`) as `(path, branch)` pairs; detached
+/// worktrees have no branch.
+pub fn worktree_branches(root: &Path) -> Result<Vec<(PathBuf, Option<String>)>> {
+    let out = run_git_ok(root, &["worktree", "list", "--porcelain"], None)?;
+    Ok(parse_worktree_list(&out.stdout_text()))
+}
+
+/// Pure parser of `git worktree list --porcelain`.
+pub fn parse_worktree_list(text: &str) -> Vec<(PathBuf, Option<String>)> {
+    let mut out = Vec::new();
+    let mut path: Option<PathBuf> = None;
+    let mut branch: Option<String> = None;
+    for line in text.lines().chain(std::iter::once("")) {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(p));
+            branch = None;
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+        } else if line.is_empty() {
+            if let Some(p) = path.take() {
+                out.push((p, branch.take()));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod worktree_tests {
+    use super::*;
+
+    #[test]
+    fn worktree_list_is_parsed() {
+        let text = "worktree /r/main\nHEAD abc\nbranch refs/heads/main\n\nworktree /w/fdz-71/api\nHEAD def\nbranch refs/heads/fdz-71\n\nworktree /w/x\nHEAD 123\ndetached\n";
+        let list = parse_worktree_list(text);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0], (PathBuf::from("/r/main"), Some("main".to_string())));
+        assert_eq!(list[1].1.as_deref(), Some("fdz-71"));
+        assert_eq!(list[2].1, None);
+    }
+}

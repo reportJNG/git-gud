@@ -13,6 +13,9 @@
 //! | `history` | `<repo>/.work/`: unique Markdown reports, never overwritten. |
 //! | `db` | The one SQLite database: opening, migrations, corruption recovery. |
 //! | `registry` | Typed queries: repositories (projects), tasks, settings. |
+//! | `workspace_store` | Database records of task workspaces and their repositories. |
+//! | `main_repos` | The permanent main copies of all projects: initialise, validate, safely update. |
+//! | `task_workspaces` | One task, one directory: worktrees with generated branches; rename, remove, move. |
 //! | `repo_scan` | Finding repositories on disk; dependency manifest fingerprints. |
 //! | `sanitize` | ANSI stripping and secret redaction for anything stored or shown. |
 //! | `clock` | UTC timestamps without a date-time dependency. |
@@ -26,6 +29,9 @@ pub mod summary;
 pub mod history;
 pub mod db;
 pub mod registry;
+pub mod workspace_store;
+pub mod main_repos;
+pub mod task_workspaces;
 pub mod repo_scan;
 pub mod sanitize;
 pub mod clock;
