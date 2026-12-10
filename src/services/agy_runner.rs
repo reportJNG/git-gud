@@ -45,7 +45,8 @@ pub fn new_nonce() -> String {
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
     let counter = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut x = nanos ^ ((std::process::id() as u64) << 32) ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut x =
+        nanos ^ ((std::process::id() as u64) << 32) ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x ^= x >> 33;
     x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     x ^= x >> 33;
@@ -237,7 +238,13 @@ pub enum RunHandle {
 }
 
 /// Assemble the `request.json` contents for a session; `prompt` is the already composed prompt.
-fn build_request(session: &Session, req: &RunRequest, exe: &Path, prompt: String, wait_for_enter: bool) -> Request {
+fn build_request(
+    session: &Session,
+    req: &RunRequest,
+    exe: &Path,
+    prompt: String,
+    wait_for_enter: bool,
+) -> Request {
     Request {
         id: session.id.clone(),
         created_at: sessions::now_string(),
@@ -290,9 +297,16 @@ pub fn run(req: RunRequest, cfg: &Config, prompter: &mut dyn Prompter) -> Result
     // A window is tried first unless the mode is `current`.
     if req.terminal_mode != TerminalMode::Current {
         let work_exe = std::env::current_exe().map_err(io_err("finding the WORK executable"))?;
-        sessions::write_request(&session, &build_request(&session, &req, &exe, prompt.clone(), true))?;
+        sessions::write_request(
+            &session,
+            &build_request(&session, &req, &exe, prompt.clone(), true),
+        )?;
         sessions::write_status(&session, &Status::default())?;
-        match terminal::open_worker(&work_exe, &session.id, cfg.agy.terminal_executable.as_deref()) {
+        match terminal::open_worker(
+            &work_exe,
+            &session.id,
+            cfg.agy.terminal_executable.as_deref(),
+        ) {
             Ok(()) => {
                 let status = wait_for_start(
                     &session,
@@ -302,7 +316,9 @@ pub fn run(req: RunRequest, cfg: &Config, prompter: &mut dyn Prompter) -> Result
                 if status.state.is_final() {
                     return Err(WorkError::Failed(format!(
                         "the Agy window could not start the session: {}",
-                        status.message.unwrap_or_else(|| "see the window for details".to_string())
+                        status
+                            .message
+                            .unwrap_or_else(|| "see the window for details".to_string())
                     )));
                 }
                 return Ok(RunHandle::Launched {
@@ -335,7 +351,10 @@ pub fn run(req: RunRequest, cfg: &Config, prompter: &mut dyn Prompter) -> Result
     }
 
     // Same worker code, in this process, with no window to keep open.
-    sessions::write_request(&session, &build_request(&session, &req, &exe, prompt, false))?;
+    sessions::write_request(
+        &session,
+        &build_request(&session, &req, &exe, prompt, false),
+    )?;
     sessions::write_status(&session, &Status::default())?;
     let finished = worker::run_session(&session, false)?;
     Ok(RunHandle::Finished {
@@ -356,7 +375,12 @@ mod tests {
         let session = sessions::create(tmp.path()).unwrap();
         sessions::write_status(&session, &Status::default()).unwrap();
 
-        let err = wait_for_start(&session, Duration::from_millis(60), Duration::from_millis(10)).unwrap_err();
+        let err = wait_for_start(
+            &session,
+            Duration::from_millis(60),
+            Duration::from_millis(10),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("Could not confirm"));
 
         sessions::write_status(
@@ -367,7 +391,12 @@ mod tests {
             },
         )
         .unwrap();
-        let ok = wait_for_start(&session, Duration::from_millis(60), Duration::from_millis(10)).unwrap();
+        let ok = wait_for_start(
+            &session,
+            Duration::from_millis(60),
+            Duration::from_millis(10),
+        )
+        .unwrap();
         assert_eq!(ok.state, SessionState::Running);
     }
 
@@ -385,7 +414,13 @@ mod tests {
             post_check: None,
         };
         let prompt = compose_prompt(&req.task, "0123456789abcdef");
-        let built = build_request(&session, &req, Path::new("/usr/bin/agy"), prompt.clone(), true);
+        let built = build_request(
+            &session,
+            &req,
+            Path::new("/usr/bin/agy"),
+            prompt.clone(),
+            true,
+        );
         assert!(built.prompt.starts_with(GLOBAL_PRE_PROMPT));
         assert_eq!(built.prompt, prompt);
         assert!(built.wait_for_enter);
@@ -429,7 +464,11 @@ mod tests {
         let prompt = "line one\nline \"two\" with 'quotes' and \\ backslash\n/model x\n日本語 🙂";
         let line = user_event(prompt);
         assert!(line.ends_with('\n'));
-        assert_eq!(line.matches('\n').count(), 1, "exactly one newline, at the end");
+        assert_eq!(
+            line.matches('\n').count(),
+            1,
+            "exactly one newline, at the end"
+        );
         let value: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
         assert_eq!(value["event"], "user");
         assert_eq!(value["message"]["content"], prompt);

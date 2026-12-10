@@ -130,7 +130,8 @@ pub fn parse_line(line: &str) -> Option<Event> {
     let payload = obj.get(kind).unwrap_or(&null);
     Some(match kind {
         "init" => Event::Init {
-            conversation_id: text(&value, "conversation_id").or_else(|| text(payload, "conversation_id")),
+            conversation_id: text(&value, "conversation_id")
+                .or_else(|| text(payload, "conversation_id")),
             cwd: text(payload, "cwd"),
             permission_mode: text(payload, "permission_mode"),
         },
@@ -266,7 +267,14 @@ pub fn evaluate(f: &RunFacts) -> Outcome {
             let d = detail();
             outcome(
                 RunState::Failed,
-                format!("Agy reported status {other}{}", if d.is_empty() { String::new() } else { format!(": {d}") }),
+                format!(
+                    "Agy reported status {other}{}",
+                    if d.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {d}")
+                    }
+                ),
             )
         }
         (Some(0), _) => outcome(
@@ -279,7 +287,11 @@ pub fn evaluate(f: &RunFacts) -> Outcome {
                 RunState::Failed,
                 format!(
                     "Agy exited with code {code}{}.{no_session_hint}",
-                    if d.is_empty() { String::new() } else { format!(": {d}") }
+                    if d.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {d}")
+                    }
                 ),
             )
         }
@@ -351,8 +363,12 @@ mod tests {
 
     #[test]
     fn error_in_result_can_be_a_string_or_an_object() {
-        let a = parse_line(r#"{"event":"result","result":{"status":"ERROR","error":"boom"}}"#).unwrap();
-        let b = parse_line(r#"{"event":"result","result":{"status":"ERROR","error":{"message":"bad"}}}"#).unwrap();
+        let a =
+            parse_line(r#"{"event":"result","result":{"status":"ERROR","error":"boom"}}"#).unwrap();
+        let b = parse_line(
+            r#"{"event":"result","result":{"status":"ERROR","error":{"message":"bad"}}}"#,
+        )
+        .unwrap();
         assert!(matches!(a, Event::Result(r) if r.error.as_deref() == Some("boom")));
         assert!(matches!(b, Event::Result(r) if r.error.as_deref() == Some("bad")));
     }
@@ -362,13 +378,19 @@ mod tests {
         let line = r#"{"denied_actions":[{"action":"command","display_name":"RunCommand"},"read_file(.env)"]}"#;
         assert_eq!(
             parse_line(line).unwrap(),
-            Event::DeniedActions(vec!["command (RunCommand)".into(), "read_file(.env)".into()])
+            Event::DeniedActions(vec![
+                "command (RunCommand)".into(),
+                "read_file(.env)".into()
+            ])
         );
     }
 
     #[test]
     fn unknown_events_and_garbage_are_not_fatal() {
-        assert_eq!(parse_line(r#"{"event":"brand_new","x":1}"#), Some(Event::Other));
+        assert_eq!(
+            parse_line(r#"{"event":"brand_new","x":1}"#),
+            Some(Event::Other)
+        );
         assert_eq!(parse_line("not json"), None);
         assert_eq!(parse_line("   "), None);
         assert_eq!(parse_line("[1,2,3]"), None);
@@ -377,9 +399,15 @@ mod tests {
 
     #[test]
     fn denial_wording_detection() {
-        assert!(looks_like_denial("jetski: ... so it was auto-denied. Add an allow-rule"));
-        assert!(looks_like_denial(r#"Print mode: soft-denying tool confirmation "Bash""#));
-        assert!(looks_like_denial("Permission denied for command(git status)"));
+        assert!(looks_like_denial(
+            "jetski: ... so it was auto-denied. Add an allow-rule"
+        ));
+        assert!(looks_like_denial(
+            r#"Print mode: soft-denying tool confirmation "Bash""#
+        ));
+        assert!(looks_like_denial(
+            "Permission denied for command(git status)"
+        ));
         assert!(!looks_like_denial("Reading file src/main.rs"));
     }
 
@@ -412,7 +440,10 @@ mod tests {
     #[test]
     fn success_requires_exit_zero_success_status_and_no_denials() {
         let r = ok_result();
-        assert_eq!(evaluate(&facts(Some(0), Some(&r), 0, false, true, "")).state, RunState::Completed);
+        assert_eq!(
+            evaluate(&facts(Some(0), Some(&r), 0, false, true, "")).state,
+            RunState::Completed
+        );
         let incomplete = evaluate(&facts(Some(0), Some(&r), 2, false, true, ""));
         assert_eq!(incomplete.state, RunState::Incomplete);
         assert!(incomplete.reason.contains("2 action(s)"));
@@ -439,7 +470,14 @@ mod tests {
 
     #[test]
     fn nonzero_exit_before_init_hints_at_an_old_agy_without_falling_back() {
-        let out = evaluate(&facts(Some(2), None, 0, false, false, "unknown flag: --input-format\n"));
+        let out = evaluate(&facts(
+            Some(2),
+            None,
+            0,
+            false,
+            false,
+            "unknown flag: --input-format\n",
+        ));
         assert_eq!(out.state, RunState::Failed);
         assert!(out.reason.contains("unknown flag"));
         assert!(out.reason.contains("agy update"));
@@ -449,17 +487,26 @@ mod tests {
     #[test]
     fn interruption_wins_over_everything() {
         let r = ok_result();
-        assert_eq!(evaluate(&facts(Some(0), Some(&r), 0, true, true, "")).state, RunState::Interrupted);
+        assert_eq!(
+            evaluate(&facts(Some(0), Some(&r), 0, true, true, "")).state,
+            RunState::Interrupted
+        );
         let cancelled = AgyResult {
             status: "CANCELED".into(),
             ..AgyResult::default()
         };
-        assert_eq!(evaluate(&facts(Some(1), Some(&cancelled), 0, false, true, "")).state, RunState::Interrupted);
+        assert_eq!(
+            evaluate(&facts(Some(1), Some(&cancelled), 0, false, true, "")).state,
+            RunState::Interrupted
+        );
     }
 
     #[test]
     fn killed_by_signal_is_a_failure() {
-        assert_eq!(evaluate(&facts(None, None, 0, false, true, "")).state, RunState::Failed);
+        assert_eq!(
+            evaluate(&facts(None, None, 0, false, true, "")).state,
+            RunState::Failed
+        );
     }
 
     #[test]

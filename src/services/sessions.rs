@@ -64,10 +64,11 @@ pub struct Request {
 /// Lifecycle of a session as recorded in `status.json`.
 ///
 /// `Completed`, `Incomplete`, `Failed` and `Interrupted` mirror `agy_events::RunState`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
     /// Request written, worker not started yet (the default).
+    #[default]
     Pending,
     /// The worker has started and is running Agy.
     Running,
@@ -77,12 +78,6 @@ pub enum SessionState {
     Interrupted,
     /// The runner could not open a worker window; Agy never ran.
     LaunchFailed,
-}
-
-impl Default for SessionState {
-    fn default() -> Self {
-        SessionState::Pending
-    }
 }
 
 impl SessionState {
@@ -268,7 +263,9 @@ pub fn create(sessions_dir: &Path) -> Result<Session> {
 /// Open an existing session by id (the id is validated, so it cannot escape `sessions_dir`).
 pub fn open(sessions_dir: &Path, id: &str) -> Result<Session> {
     if !is_valid_id(id) {
-        return Err(WorkError::Invalid(format!("{id:?} is not a valid session id")));
+        return Err(WorkError::Invalid(format!(
+            "{id:?} is not a valid session id"
+        )));
     }
     let dir = sessions_dir.join(id);
     if !dir.is_dir() {
@@ -442,7 +439,7 @@ mod tests {
         write_request(&s, &request).unwrap();
         assert_eq!(read_request(&s).unwrap(), request);
 
-        assert_eq!(read_status(&s).is_err(), true);
+        assert!(read_status(&s).is_err());
         let status = Status {
             state: SessionState::Incomplete,
             denials: vec!["command (RunCommand)".into()],
@@ -450,7 +447,10 @@ mod tests {
         };
         write_status(&s, &status).unwrap();
         assert_eq!(read_status(&s).unwrap(), status);
-        assert_eq!(SessionState::from(RunState::Interrupted), SessionState::Interrupted);
+        assert_eq!(
+            SessionState::from(RunState::Interrupted),
+            SessionState::Interrupted
+        );
         assert!(SessionState::Failed.is_final());
         assert!(!SessionState::Running.is_final());
     }
@@ -467,9 +467,23 @@ mod tests {
         for (i, id) in ids.iter().enumerate() {
             let dir = tmp.path().join(id);
             fs::create_dir(&dir).unwrap();
-            let state = if i == 0 { SessionState::Running } else { SessionState::Completed };
-            let session = Session { id: id.to_string(), dir };
-            write_status(&session, &Status { state, ..Status::default() }).unwrap();
+            let state = if i == 0 {
+                SessionState::Running
+            } else {
+                SessionState::Completed
+            };
+            let session = Session {
+                id: id.to_string(),
+                dir,
+            };
+            write_status(
+                &session,
+                &Status {
+                    state,
+                    ..Status::default()
+                },
+            )
+            .unwrap();
         }
         // something that is not a session must survive untouched
         fs::create_dir(tmp.path().join("not-a-session")).unwrap();
@@ -486,7 +500,11 @@ mod tests {
         // oldest one is "running" and recent → kept; the two finished older ones are removed
         assert_eq!(
             remaining,
-            ["20260101T000000Z-0001", "20260104T000000Z-0004", "not-a-session"]
+            [
+                "20260101T000000Z-0001",
+                "20260104T000000Z-0004",
+                "not-a-session"
+            ]
         );
     }
 }

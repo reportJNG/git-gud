@@ -337,7 +337,7 @@ Nothing is written into your repositories. `WORK_HOME` (optional) moves both und
 
 ## Known limitations
 
-* The code has not been compiled, tested or run yet (see the [owner checklist](plan/16-owner-checklist.md)).
+* Linux x86-64 builds and passes unit/integration tests; Windows builds and full end-to-end checks against live remotes/PRs are still pending (see the [owner checklist](plan/16-owner-checklist.md)).
 * Agy runs headless, so only what your own Agy permissions allow can happen; `work rebase` needs `git` allowed.
 * Closing the Agy window stops Agy only as far as the operating system propagates the close: Linux ties Agy to the worker; on Windows there is no Job Object, so a leftover `agy` process after force-closing the window is possible (unverified).
 * The pre-prompt cannot technically stop a model from ignoring it.

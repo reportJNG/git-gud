@@ -137,7 +137,10 @@ fn github_name(part: &str, what: &str) -> Parsed<String> {
 fn parse_github(segments: &[&str]) -> Parsed<Source> {
     let owner = github_name(segments[0], "owner")?;
     let repo_raw = decode_segment(segments[1])?;
-    let repo = github_name(repo_raw.strip_suffix(".git").unwrap_or(&repo_raw), "repository name")?;
+    let repo = github_name(
+        repo_raw.strip_suffix(".git").unwrap_or(&repo_raw),
+        "repository name",
+    )?;
     let branch = match segments.get(2) {
         None => None,
         Some(&"tree") => {
@@ -272,7 +275,11 @@ pub fn parse_source(input: &str) -> Parsed<Source> {
     if let Some(rest) = strip_scheme(input, "https://") {
         return parse_https(rest);
     }
-    if input.get(..7).map(|p| p.eq_ignore_ascii_case("http://")).unwrap_or(false) {
+    if input
+        .get(..7)
+        .map(|p| p.eq_ignore_ascii_case("http://"))
+        .unwrap_or(false)
+    {
         return Err("plain http:// URLs are not supported; use https:// or ssh".to_string());
     }
     if let Some(rest) = strip_scheme(input, "ssh://") {
@@ -302,8 +309,8 @@ pub const LARGE_PLAN: usize = 25;
 
 /// Device names Windows reserves (with or without an extension, any case); rejected on every OS.
 const WINDOWS_RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// Characters that are never allowed in a folder name: path separators, drive colon, Windows
@@ -353,7 +360,11 @@ fn sanitize_part(part: &str) -> String {
     let mut out = String::new();
     let mut last_dash = false;
     for c in part.chars() {
-        let c = if is_forbidden_char(c) || c.is_whitespace() { '-' } else { c };
+        let c = if is_forbidden_char(c) || c.is_whitespace() {
+            '-'
+        } else {
+            c
+        };
         if c == '-' {
             if !last_dash {
                 out.push('-');
@@ -364,7 +375,9 @@ fn sanitize_part(part: &str) -> String {
             last_dash = false;
         }
     }
-    out.trim_matches('-').trim_end_matches(['.', ' ']).to_string()
+    out.trim_matches('-')
+        .trim_end_matches(['.', ' '])
+        .to_string()
 }
 
 /// `<repo>--<branch>` with `/` and other unsafe characters turned into `-`.
@@ -458,7 +471,9 @@ pub fn duplicate_problems(plan: &Plan) -> Vec<String> {
     let mut seen = HashSet::new();
     for name in &plan.workspaces {
         if !seen.insert(name.to_lowercase()) {
-            problems.push(format!("the workspace name {name:?} is used twice (names are compared ignoring case)"));
+            problems.push(format!(
+                "the workspace name {name:?} is used twice (names are compared ignoring case)"
+            ));
         }
     }
     let mut pairs = HashSet::new();
@@ -468,7 +483,10 @@ pub fn duplicate_problems(plan: &Plan) -> Vec<String> {
             problems.push(format!("{} @ {} is listed twice", c.clone_url, c.branch));
         }
         if !dests.insert(c.dest_name.to_lowercase()) {
-            problems.push(format!("the destination folder {:?} is used twice", c.dest_name));
+            problems.push(format!(
+                "the destination folder {:?} is used twice",
+                c.dest_name
+            ));
         }
     }
     problems
@@ -493,7 +511,10 @@ fn meta(path: &Path) -> Parsed<Option<fs::Metadata>> {
 pub fn detect_conflicts(plan: &Plan) -> Parsed<Vec<Conflict>> {
     if let Some(m) = meta(&plan.parent)? {
         if !m.is_dir() {
-            return Err(format!("{} exists and is not a directory", plan.parent.display()));
+            return Err(format!(
+                "{} exists and is not a directory",
+                plan.parent.display()
+            ));
         }
     }
     let mut conflicts = Vec::new();
@@ -572,12 +593,39 @@ mod plan_tests {
 
     #[test]
     fn segment_rules() {
-        for good in ["fantasy-api", "a.b", "name with spaces inside", "日本語", "x--y", ".hidden"] {
+        for good in [
+            "fantasy-api",
+            "a.b",
+            "name with spaces inside",
+            "日本語",
+            "x--y",
+            ".hidden",
+        ] {
             assert!(validate_segment(good).is_ok(), "{good}");
         }
         for bad in [
-            "", ".", "..", "a/b", "a\\b", "C:", "con", "CON", "con.txt", "NUL", "lpt1", "Com9.log",
-            "trailing.", "trailing ", " leading", "star*", "q?", "a|b", "a<b", "a\"b", "tab\there", "nul\0byte",
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "C:",
+            "con",
+            "CON",
+            "con.txt",
+            "NUL",
+            "lpt1",
+            "Com9.log",
+            "trailing.",
+            "trailing ",
+            " leading",
+            "star*",
+            "q?",
+            "a|b",
+            "a<b",
+            "a\"b",
+            "tab\there",
+            "nul\0byte",
         ] {
             assert!(validate_segment(bad).is_err(), "{bad:?}");
         }
@@ -587,7 +635,10 @@ mod plan_tests {
 
     #[test]
     fn destination_names_are_safe_and_follow_repo_dash_dash_branch() {
-        assert_eq!(destination_name("fantasy-api", "fdz-120-player-fix"), "fantasy-api--fdz-120-player-fix");
+        assert_eq!(
+            destination_name("fantasy-api", "fdz-120-player-fix"),
+            "fantasy-api--fdz-120-player-fix"
+        );
         assert_eq!(destination_name("repo", "feature/x"), "repo--feature-x");
         assert_eq!(destination_name("repo", "a//b:c*d"), "repo--a-b-c-d");
         assert_eq!(destination_name("repo", "dots."), "repo--dots");
@@ -610,9 +661,18 @@ mod plan_tests {
     fn parent_resolution() {
         let home = PathBuf::from("/home/me");
         let cwd = PathBuf::from("/work");
-        assert_eq!(resolve_parent("~/workspaces", &cwd, Some(&home)), PathBuf::from("/home/me/workspaces"));
-        assert_eq!(resolve_parent("a/../b", &cwd, Some(&home)), PathBuf::from("/work/b"));
-        assert_eq!(resolve_parent("/abs/./x", &cwd, Some(&home)), PathBuf::from("/abs/x"));
+        assert_eq!(
+            resolve_parent("~/workspaces", &cwd, Some(&home)),
+            PathBuf::from("/home/me/workspaces")
+        );
+        assert_eq!(
+            resolve_parent("a/../b", &cwd, Some(&home)),
+            PathBuf::from("/work/b")
+        );
+        assert_eq!(
+            resolve_parent("/abs/./x", &cwd, Some(&home)),
+            PathBuf::from("/abs/x")
+        );
     }
 
     fn spec(url: &str, branch: &str, dest: &str) -> CloneSpec {
@@ -640,8 +700,10 @@ mod plan_tests {
         let mut p = plan(tmp.path());
         assert!(duplicate_problems(&p).is_empty());
         p.workspaces.push("ONE".to_string());
-        p.clones.push(spec("https://GITHUB.com/o/r.git", "a", "other"));
-        p.clones.push(spec("https://github.com/o/x.git", "c", "R--A"));
+        p.clones
+            .push(spec("https://GITHUB.com/o/r.git", "a", "other"));
+        p.clones
+            .push(spec("https://github.com/o/x.git", "c", "R--A"));
         let problems = duplicate_problems(&p);
         assert_eq!(problems.len(), 3, "{problems:?}");
     }
@@ -683,7 +745,10 @@ mod plan_tests {
         assert!(targets.contains(&tmp.path().join("one").join("r--b")));
         assert_eq!(exec.jobs.len(), 3);
         // nothing was modified by planning
-        assert_eq!(fs::read_to_string(tmp.path().join("one").join("r--a").join("keep.txt")).unwrap(), "mine");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("one").join("r--a").join("keep.txt")).unwrap(),
+            "mine"
+        );
     }
 
     #[test]
@@ -721,13 +786,29 @@ mod source_tests {
     #[test]
     fn query_fragment_trailing_slash_and_percent_encoding_are_handled() {
         assert_eq!(
-            ok("https://github.com/o/r/tree/feat/x?tab=readme#top").branch.as_deref(),
+            ok("https://github.com/o/r/tree/feat/x?tab=readme#top")
+                .branch
+                .as_deref(),
             Some("feat/x")
         );
-        assert_eq!(ok("https://github.com/o/r/tree/feat%2Fx").branch.as_deref(), Some("feat/x"));
-        assert_eq!(ok("https://github.com/o/r/tree/main/").branch.as_deref(), Some("main"));
-        assert_eq!(ok("https://github.com/o/r/tree/日本語").branch.as_deref(), Some("日本語"));
-        assert_eq!(ok("https://github.com/o/r/tree/%E6%97%A5").branch.as_deref(), Some("日"));
+        assert_eq!(
+            ok("https://github.com/o/r/tree/feat%2Fx").branch.as_deref(),
+            Some("feat/x")
+        );
+        assert_eq!(
+            ok("https://github.com/o/r/tree/main/").branch.as_deref(),
+            Some("main")
+        );
+        assert_eq!(
+            ok("https://github.com/o/r/tree/日本語").branch.as_deref(),
+            Some("日本語")
+        );
+        assert_eq!(
+            ok("https://github.com/o/r/tree/%E6%97%A5")
+                .branch
+                .as_deref(),
+            Some("日")
+        );
     }
 
     #[test]
@@ -761,11 +842,17 @@ mod source_tests {
     #[test]
     fn other_providers_are_taken_as_plain_clone_urls() {
         let s = ok("https://gitlab.example.com/group/sub/project.git");
-        assert_eq!(s.clone_url, "https://gitlab.example.com/group/sub/project.git");
+        assert_eq!(
+            s.clone_url,
+            "https://gitlab.example.com/group/sub/project.git"
+        );
         assert_eq!(s.repo_name, "project");
         assert_eq!(s.branch, None);
         // no provider-specific guessing: /tree/ is not interpreted outside GitHub
-        assert_eq!(ok("https://gitlab.example.com/g/p/-/tree/main").branch, None);
+        assert_eq!(
+            ok("https://gitlab.example.com/g/p/-/tree/main").branch,
+            None
+        );
     }
 
     #[test]

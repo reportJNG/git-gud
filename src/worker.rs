@@ -97,7 +97,15 @@ pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
     let mut tee = Tee::new(session, window);
     let request = match sessions::read_request(session) {
         Ok(r) => r,
-        Err(e) => return Ok(fail_early(session, &mut tee, window, window, &e.to_string())),
+        Err(e) => {
+            return Ok(fail_early(
+                session,
+                &mut tee,
+                window,
+                window,
+                &e.to_string(),
+            ))
+        }
     };
     tee.set_title(&request.title);
     let wait = request.wait_for_enter;
@@ -131,7 +139,13 @@ pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
         Ok(c) => c,
         Err(e) => {
             let err = agy_runner::describe_spawn_error(e, &agy_exe);
-            return Ok(fail_early(session, &mut tee, window, wait, &err.to_string()));
+            return Ok(fail_early(
+                session,
+                &mut tee,
+                window,
+                wait,
+                &err.to_string(),
+            ));
         }
     };
     status.agy_pid = Some(child.id());
@@ -142,7 +156,13 @@ pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
     else {
         let _ = child.kill();
         let _ = child.wait();
-        return Ok(fail_early(session, &mut tee, window, wait, "could not connect to Agy's input and output"));
+        return Ok(fail_early(
+            session,
+            &mut tee,
+            window,
+            wait,
+            "could not connect to Agy's input and output",
+        ));
     };
 
     // One user event, then EOF: closing stdin tells Agy the session is over after this turn.
@@ -179,7 +199,9 @@ pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
             tee.warn("Interrupt received; waiting for Agy to stop (press Ctrl+C again to force).");
         }
         if let Some(started) = interrupt_started {
-            if killed_at.is_none() && (signals >= 2 || started.elapsed() > Duration::from_secs(GRACE_SECONDS)) {
+            if killed_at.is_none()
+                && (signals >= 2 || started.elapsed() > Duration::from_secs(GRACE_SECONDS))
+            {
                 let _ = child.kill();
                 killed_at = Some(Instant::now());
             }
@@ -241,7 +263,9 @@ pub fn run_session(session: &Session, window: bool) -> Result<Finished> {
                 if outcome.state == RunState::Completed {
                     outcome = agy_events::Outcome {
                         state: RunState::Failed,
-                        reason: format!("Agy reported success, but the result could not be verified: {e}"),
+                        reason: format!(
+                            "Agy reported success, but the result could not be verified: {e}"
+                        ),
                     };
                 }
             }
@@ -362,7 +386,8 @@ pub fn validate_request(request: &Request, session: &Session) -> Result<(PathBuf
     }
     if !request.prompt.starts_with(GLOBAL_PRE_PROMPT) {
         return Err(WorkError::Failed(
-            "refusing to start Agy: the prompt does not begin with the WORK global pre-prompt".to_string(),
+            "refusing to start Agy: the prompt does not begin with the WORK global pre-prompt"
+                .to_string(),
         ));
     }
     agy_runner::check_prompt_size(&request.prompt)?;
@@ -431,7 +456,10 @@ const MAX_ECHO_CHARS: usize = 500;
 /// Read one line without its newline, keeping at most `limit` bytes. Returns `None` at end of
 /// input; the flag says the line was longer than `limit` and the rest was discarded. A final line
 /// without a newline is returned like any other.
-fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Option<(Vec<u8>, bool)>> {
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    limit: usize,
+) -> io::Result<Option<(Vec<u8>, bool)>> {
     let mut line: Vec<u8> = Vec::new();
     let mut truncated = false;
     let mut any = false;
@@ -472,22 +500,25 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Opt
 /// `MAX_LINE_BYTES`, lossily decoded as UTF-8, with a marker when cut) as `Msg::Err` when
 /// `is_stderr` is set, otherwise `Msg::Out`. Ends at end of input, a read error or when the
 /// receiver is gone.
-fn spawn_reader<R: Read + Send + 'static>(reader: R, tx: Sender<Msg>, is_stderr: bool) -> JoinHandle<()> {
+fn spawn_reader<R: Read + Send + 'static>(
+    reader: R,
+    tx: Sender<Msg>,
+    is_stderr: bool,
+) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
-        loop {
-            match read_bounded_line(&mut reader, MAX_LINE_BYTES) {
-                Ok(Some((bytes, truncated))) => {
-                    let mut line = String::from_utf8_lossy(&bytes).to_string();
-                    if truncated {
-                        line.push_str(" […line too long, the rest was dropped by WORK]");
-                    }
-                    let msg = if is_stderr { Msg::Err(line) } else { Msg::Out(line) };
-                    if tx.send(msg).is_err() {
-                        break;
-                    }
-                }
-                Ok(None) | Err(_) => break,
+        while let Ok(Some((bytes, truncated))) = read_bounded_line(&mut reader, MAX_LINE_BYTES) {
+            let mut line = String::from_utf8_lossy(&bytes).to_string();
+            if truncated {
+                line.push_str(" […line too long, the rest was dropped by WORK]");
+            }
+            let msg = if is_stderr {
+                Msg::Err(line)
+            } else {
+                Msg::Out(line)
+            };
+            if tx.send(msg).is_err() {
+                break;
             }
         }
     })
@@ -588,7 +619,8 @@ fn handle_stdout(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs)
             data.saw_init = true;
             data.conversation_id = conversation_id;
             data.permission_mode = permission_mode;
-            if let (Some(reported), Some(expected)) = (cwd.as_deref(), data.expected_cwd.as_deref()) {
+            if let (Some(reported), Some(expected)) = (cwd.as_deref(), data.expected_cwd.as_deref())
+            {
                 if !same_dir(reported, expected) {
                     tee.warn(&format!(
                         "Agy reports working directory {reported}, but WORK asked for {}",
@@ -633,7 +665,10 @@ fn handle_stdout(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs)
         None => {
             if !line.trim().is_empty() {
                 data.non_json_lines += 1;
-                tee.line(&format!("[agy output] {}", crate::ui::truncate_chars(line, MAX_ECHO_CHARS)));
+                tee.line(&format!(
+                    "[agy output] {}",
+                    crate::ui::truncate_chars(line, MAX_ECHO_CHARS)
+                ));
             }
         }
     }
@@ -647,7 +682,10 @@ fn handle_stderr(line: &str, data: &mut RunData, tee: &mut Tee, logs: &mut Logs)
         return;
     }
     data.keep_stderr(line);
-    tee.line(&format!("[agy stderr] {}", crate::ui::truncate_chars(line, MAX_ECHO_CHARS)));
+    tee.line(&format!(
+        "[agy stderr] {}",
+        crate::ui::truncate_chars(line, MAX_ECHO_CHARS)
+    ));
     if agy_events::looks_like_denial(line) {
         data.push_denial(line.to_string());
     }
@@ -823,7 +861,13 @@ fn save_status(session: &Session, status: &Status, tee: &mut Tee) {
 ///
 /// Writes a `Failed` status with `message`, waits for Enter when `wait` is set, and returns
 /// `Finished` with exit code 1.
-fn fail_early(session: &Session, tee: &mut Tee, window: bool, wait: bool, message: &str) -> Finished {
+fn fail_early(
+    session: &Session,
+    tee: &mut Tee,
+    window: bool,
+    wait: bool,
+    message: &str,
+) -> Finished {
     tee.fail(message);
     let status = Status {
         state: SessionState::Failed,
@@ -978,10 +1022,20 @@ mod tests {
         let exe = tmp.path().join("agy");
         fs::write(&exe, "").unwrap();
 
-        let good = request(&session, agy_runner::compose_prompt("task", "0123456789abcdef"), tmp.path(), &exe);
+        let good = request(
+            &session,
+            agy_runner::compose_prompt("task", "0123456789abcdef"),
+            tmp.path(),
+            &exe,
+        );
         assert!(validate_request(&good, &session).is_ok());
 
-        let bad = request(&session, "just the task, no rules".to_string(), tmp.path(), &exe);
+        let bad = request(
+            &session,
+            "just the task, no rules".to_string(),
+            tmp.path(),
+            &exe,
+        );
         let err = validate_request(&bad, &session).unwrap_err().to_string();
         assert!(err.contains("pre-prompt"), "{err}");
     }
@@ -1002,9 +1056,17 @@ mod tests {
         assert!(validate_request(&wrong_id, &session).is_err());
 
         let wrong_exe = request(&session, prompt.clone(), tmp.path(), &other);
-        assert!(validate_request(&wrong_exe, &session).unwrap_err().to_string().contains("only the Agy executable"));
+        assert!(validate_request(&wrong_exe, &session)
+            .unwrap_err()
+            .to_string()
+            .contains("only the Agy executable"));
 
-        let missing_exe = request(&session, prompt.clone(), tmp.path(), &tmp.path().join("nope").join("agy"));
+        let missing_exe = request(
+            &session,
+            prompt.clone(),
+            tmp.path(),
+            &tmp.path().join("nope").join("agy"),
+        );
         assert!(validate_request(&missing_exe, &session).is_err());
 
         let missing_cwd = request(&session, prompt, &tmp.path().join("gone"), &agy);
@@ -1022,11 +1084,28 @@ mod tests {
 
         handle_stdout(
             r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"RunCommand","tool_info":{"name":"RunCommand","error":{"type":"permission_denied","message":"denied"}}}}"#,
-            &mut data, &mut tee, &mut logs,
+            &mut data,
+            &mut tee,
+            &mut logs,
         );
-        handle_stdout(r#"{"denied_actions":[{"action":"command","display_name":"RunCommand"}]}"#, &mut data, &mut tee, &mut logs);
-        handle_stderr("jetski: a tool was auto-denied", &mut data, &mut tee, &mut logs);
-        handle_stderr("jetski: a tool was auto-denied", &mut data, &mut tee, &mut logs);
+        handle_stdout(
+            r#"{"denied_actions":[{"action":"command","display_name":"RunCommand"}]}"#,
+            &mut data,
+            &mut tee,
+            &mut logs,
+        );
+        handle_stderr(
+            "jetski: a tool was auto-denied",
+            &mut data,
+            &mut tee,
+            &mut logs,
+        );
+        handle_stderr(
+            "jetski: a tool was auto-denied",
+            &mut data,
+            &mut tee,
+            &mut logs,
+        );
         handle_stderr("progress: 50%", &mut data, &mut tee, &mut logs);
 
         assert_eq!(data.denials.len(), 3, "{:?}", data.denials);
@@ -1043,10 +1122,30 @@ mod tests {
         let mut logs = Logs::open(&session);
         let mut data = RunData::default();
 
-        handle_stdout(r#"{"event":"init","conversation_id":"c9","init":{"cwd":"/r","permission_mode":"request-review"}}"#, &mut data, &mut tee, &mut logs);
-        handle_stdout(r#"{"event":"step_update","step_update":{"step_index":0,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello "}}"#, &mut data, &mut tee, &mut logs);
-        handle_stdout(r#"{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"agent_response","text_delta":"world"}}"#, &mut data, &mut tee, &mut logs);
-        handle_stdout(r#"{"event":"result","result":{"status":"SUCCESS","response":"Hello world"}}"#, &mut data, &mut tee, &mut logs);
+        handle_stdout(
+            r#"{"event":"init","conversation_id":"c9","init":{"cwd":"/r","permission_mode":"request-review"}}"#,
+            &mut data,
+            &mut tee,
+            &mut logs,
+        );
+        handle_stdout(
+            r#"{"event":"step_update","step_update":{"step_index":0,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello "}}"#,
+            &mut data,
+            &mut tee,
+            &mut logs,
+        );
+        handle_stdout(
+            r#"{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"agent_response","text_delta":"world"}}"#,
+            &mut data,
+            &mut tee,
+            &mut logs,
+        );
+        handle_stdout(
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"Hello world"}}"#,
+            &mut data,
+            &mut tee,
+            &mut logs,
+        );
         handle_stdout("garbage line", &mut data, &mut tee, &mut logs);
 
         assert!(data.saw_init);
@@ -1054,6 +1153,12 @@ mod tests {
         assert_eq!(data.streamed, "Hello world");
         assert_eq!(data.result.as_ref().unwrap().status, "SUCCESS");
         assert_eq!(data.non_json_lines, 1);
-        assert_eq!(fs::read_to_string(session.stdout_log()).unwrap().lines().count(), 5);
+        assert_eq!(
+            fs::read_to_string(session.stdout_log())
+                .unwrap()
+                .lines()
+                .count(),
+            5
+        );
     }
 }

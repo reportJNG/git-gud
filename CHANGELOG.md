@@ -4,7 +4,7 @@ All notable changes to WORK CLI are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-> Everything below is **code-complete but owner-unverified**: it was written and reviewed by reading only. Nothing has been compiled, tested, installed or run. See [`docs/plan/16-owner-checklist.md`](docs/plan/16-owner-checklist.md).
+> Linux x86-64 builds, passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (189 tests), and `cargo build --release --locked`, and installs from source. Windows verification, live end-to-end checks, and a published release remain pending. See [`docs/plan/16-owner-checklist.md`](docs/plan/16-owner-checklist.md).
 
 ### Added
 
@@ -40,7 +40,13 @@ All notable changes to WORK CLI are recorded here. The format follows [Keep a Ch
 
 ### Known limitations
 
-- Not compiled, tested or run (see above). `Cargo.lock` is not committed; the owner generates it with `cargo generate-lockfile`.
+- Windows builds, live end-to-end checks against real repositories/PRs, and a published release are still pending (see [`docs/plan/16-owner-checklist.md`](docs/plan/16-owner-checklist.md)).
 - Agy runs headless, so anything the user's own Agy permissions do not allow is refused. `work rebase` needs Agy to be allowed to run `git`.
 - On Windows closing the worker window relies on the console delivering the close signal to Agy; no Job Object is used. Orphan cleanup is unverified.
 - Windows and Linux on x86-64 only.
+
+### Fixed during Linux bring-up (2026-12-07)
+
+- `clipboard::strip_ansi` now strips ECMA-48 nF escape sequences (such as `ESC ( B`), fixing the failing unit test.
+- Resolved 5 Clippy warnings (`unused_assignments`, `derivable_impls`, `if_same_then_else`, `while_let_loop`, `bool_assert_comparison`) and formatted the Rust sources with `cargo fmt`.
+- Generated and committed `Cargo.lock` so `cargo install --path . --locked` and the release workflow can run without generating a lockfile first.

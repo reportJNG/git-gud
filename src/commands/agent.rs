@@ -49,7 +49,14 @@ pub fn main(args: AgentArgs, cfg: &Config) -> Result<u8> {
     let mut prompter = StdinPrompter;
     let stdin = io::stdin();
     let mut lock = stdin.lock();
-    run(&args, cfg, &cwd, &mut prompter, ui::stdin_is_tty(), &mut lock)
+    run(
+        &args,
+        cfg,
+        &cwd,
+        &mut prompter,
+        ui::stdin_is_tty(),
+        &mut lock,
+    )
 }
 
 /// The `agent` workflow with injectable prompter, "is stdin a terminal" flag and stdin reader.
@@ -98,7 +105,9 @@ pub fn run(
 
     match handle {
         RunHandle::Launched { session_id, dir } => {
-            ui::ok(&format!("Agy started in a new window (session {session_id})"));
+            ui::ok(&format!(
+                "Agy started in a new window (session {session_id})"
+            ));
             if copy {
                 ui::info("When Agy finishes, WORK tries to copy the response to your clipboard and tells you in that window whether it worked.");
             }
@@ -106,7 +115,10 @@ pub fn run(
             Ok(0)
         }
         RunHandle::Finished {
-            state, exit_code, dir, ..
+            state,
+            exit_code,
+            dir,
+            ..
         } => {
             if state != SessionState::Completed {
                 ui::info(&format!("Session folder: {}", dir.display()));
@@ -119,7 +131,8 @@ pub fn run(
 /// Where Agy works: `--cwd` if given, else the repository root, else the current directory.
 pub fn resolve_work_dir(flag: Option<&Path>, cwd: &Path) -> Result<PathBuf> {
     if let Some(dir) = flag {
-        let absolute = paths::absolute_normalized(&paths::expand_tilde(&dir.to_string_lossy()), cwd);
+        let absolute =
+            paths::absolute_normalized(&paths::expand_tilde(&dir.to_string_lossy()), cwd);
         if !absolute.is_dir() {
             return Err(WorkError::Invalid(format!(
                 "--cwd {} is not an existing directory",
@@ -175,7 +188,11 @@ pub fn read_task(
 /// A short description of the task: size and the start of the first line (never the whole text).
 pub fn preview(task: &str) -> String {
     let lines = task.lines().count().max(1);
-    let first = task.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let first = task
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
     format!(
         "{lines} line(s), {} characters — \"{}\"",
         task.chars().count(),
@@ -207,7 +224,8 @@ mod tests {
     fn flag_wins_and_is_kept_byte_for_byte() {
         let mut a = args();
         a.prompt = Some("  keep\n\tspacing  \n".to_string());
-        let (task, source) = read_task(&a, &mut no_prompts(), true, &mut Cursor::new("ignored")).unwrap();
+        let (task, source) =
+            read_task(&a, &mut no_prompts(), true, &mut Cursor::new("ignored")).unwrap();
         assert_eq!(task, "  keep\n\tspacing  \n");
         assert_eq!(source, PromptSource::Flag);
     }
@@ -232,7 +250,13 @@ mod tests {
 
     #[test]
     fn piped_stdin_is_used_when_there_is_no_flag_and_no_terminal() {
-        let (task, source) = read_task(&args(), &mut no_prompts(), false, &mut Cursor::new("diff --git a b\n")).unwrap();
+        let (task, source) = read_task(
+            &args(),
+            &mut no_prompts(),
+            false,
+            &mut Cursor::new("diff --git a b\n"),
+        )
+        .unwrap();
         assert_eq!(task, "diff --git a b\n");
         assert_eq!(source, PromptSource::Pipe);
     }
@@ -268,7 +292,10 @@ mod tests {
         let sub = tmp.path().join("sub");
         std::fs::create_dir(&sub).unwrap();
 
-        assert_eq!(resolve_work_dir(Some(Path::new("sub")), tmp.path()).unwrap(), sub);
+        assert_eq!(
+            resolve_work_dir(Some(Path::new("sub")), tmp.path()).unwrap(),
+            sub
+        );
         assert!(resolve_work_dir(Some(Path::new("missing")), tmp.path()).is_err());
         // not a repository → the current directory itself
         assert_eq!(resolve_work_dir(None, tmp.path()).unwrap(), tmp.path());
