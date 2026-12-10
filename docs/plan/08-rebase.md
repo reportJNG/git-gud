@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 08 — `work rebase` (Rebase and Update PR)
 
 > **Rewritten 2026-12-03 per ADR-002 (15).** No Agy rule sets, no `--mode` pin. `rebase` and `agent` run the **same** runner with the **same** argv; only the task text and the post-check differ.

@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 09 — Installation, Updating, Uninstalling, Releases
 
 > **Rewritten 2026-12-03 per ADR-002 (15).** Normal users install a **prebuilt binary** (no Rust, no Python, no pipx). Building from source is a separate, documented path. Nothing here has been executed by the implementation agent: it is **unverified until the owner runs it**.

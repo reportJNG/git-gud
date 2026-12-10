@@ -2,7 +2,7 @@
 
 # git-gud · `work`
 
-**Ship, delegate, clone and rebase — four everyday developer workflows in one small, fast CLI.**
+**A small terminal workspace for your repositories: ship, rebase, task workspaces and Claude tasks.**
 
 One executable · Windows and Linux · no runtime to install
 
@@ -12,19 +12,14 @@ One executable · Windows and Linux · no runtime to install
 
 </div>
 
-| Command | What it does |
-|---|---|
-| [`work ship`](#work-ship) | Branch if needed, stage, commit and push your work. One confirmation, never force-pushes. |
-| [`work agent`](#work-agent) | Send a task to [Google Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`) in its own terminal window and copy the answer to the clipboard. |
-| [`work workspace`](#work-workspace) | Create named workspace folders and clone the same branches into each. |
-| [`work rebase`](#work-rebase) | Have Agy rebase your pull-request branch onto its base and push it, then verify the result with Git. |
+`work` is one native executable. Type `work` and you get a terminal UI for the repository you are in: its file tree, branch and Git status, the shortcuts, a switcher for your other repositories, a history of every Claude task, and a tree of task workspaces. The classic commands (`ship`, `rebase`, `workspace`, `agent`) still work on their own, so you can script them.
 
 > [!WARNING]
-> **Status:** code-complete but **not yet compiled, tested or run**, and no release is published. See the [owner checklist](docs/plan/16-owner-checklist.md).
+> **Status:** no release is published yet. The code builds and its tests pass on Windows (x86_64-pc-windows-gnu toolchain). On Linux it has only been type-checked (`cargo check --target x86_64-unknown-linux-gnu`). The interactive TUI event loop has not been driven in a real terminal: key handling and rendering are unit-tested with synthetic keys and ratatui's `TestBackend`. See the [owner checklist](docs/plan/16-owner-checklist.md).
 
 ## Install
 
-You need **Git**, and [Agy](https://antigravity.google/docs/cli/) for `agent` / `rebase`. No Rust, Python or Node.
+You need **Git**, and [Claude Code](https://claude.com/claude-code) (logged in) for the Claude features. No Rust, Python or Node.
 
 **Windows (PowerShell)**
 
@@ -47,91 +42,78 @@ Open a **new terminal**, run `work --help`, then `work setup` (optional). The in
 **From source** (until the first release is published; needs [Rust](https://rustup.rs) 1.80+):
 
 ```bash
-cargo generate-lockfile        # first time only
 cargo install --path . --locked
 ```
 
-## Commands
-
-### `work ship`
-
-Commit and push without remembering the sequence.
-
-```text
-$ work ship
-You are on the base branch (main). The work will go to a new feature branch.
-? New branch name: fdz-120-fix-player-data
-? Commit message: #120 Fix player data synchronization
-
-Plan:
-  1. Create branch fdz-120-fix-player-data from main
-  2. Commit 2 staged path(s)
-  3. Push fdz-120-fix-player-data to origin
-? Continue? (y/N): y
-✓ Pushed to origin/fdz-120-fix-player-data
-```
-
-- Flags: `-b/--branch`, `-m/--message`, `-y/--yes`.
-- Stages exactly what it showed you, warns about secret-looking files, runs your hooks.
-- **Never** force-pushes, amends, stashes, resets, uses `--no-verify`, or pushes to `main`.
-
-### `work agent`
-
-Run one task through Agy and get the answer back.
+## Daily flow
 
 ```bash
-work agent -p "Explain why PlayerService.sync drops updates on a race."
-work agent -f task.md --terminal current
-git diff | work agent
+cd my-project
+work            # opens the TUI
 ```
 
-- Flags: `-p`, `-f`, `--terminal new|current|auto`, `--no-copy`, `--cwd`.
-- Runs in a **separate window**; your terminal returns immediately.
-- The response is saved and copied to the clipboard. Failed runs are never copied.
+On the first launch the TUI asks for two folders (default `~/Work/repo` for the main copies of your projects and `~/Work/working` for task workspaces). After that it keeps the main copies up to date (fetch and fast-forward only) and shows what needs your attention. Without a terminal (a pipe, CI) a bare `work` just prints the help.
 
-### `work workspace`
+### TUI shortcuts
 
-Clone the same branches into several named folders.
+| Key | Action | Key | Action |
+|---|---|---|---|
+| `↑` `↓` | Navigate | `N` | New task workspace |
+| `Enter` | Open / expand | `W` | Switch Files / Workspaces |
+| `Tab` | Switch repository | `R` | Rename (workspaces) / refresh (files) |
+| `1` | Ship | `M` | Move workspace Current / Old |
+| `2` | Claude agent | `D` | Remove workspace |
+| `3` | Rebase | `U` | Update main repositories |
+| `4` | Workspace (clone branches) | `P` | Directories and update settings |
+| `5` | Claude Project Setup | `H` | History |
+| `6` | Sync dependencies | `A` | Add repository |
+| `?` | Help | `Esc` / `Q` | Back or cancel / quit |
 
-```text
-$ work workspace
-? How many workspace directories? [1]: 2
-? Branch URL 1: https://github.com/OWNER/fantasy-api/tree/fdz-120-player-fix
-Total clones: 4  (2 from the network, 2 local copies)
-? Continue? (y/N): y
-```
+`M` and `D` work in the Workspaces view. Ship, rebase and workspace run with the TUI suspended and bring it back when they finish.
 
-- Accepts GitHub `/tree/<branch>` URLs, HTTPS, `ssh://` and `user@host:path`.
-- Downloads each branch once, then makes fast independent local copies (`--no-reuse` to disable).
-- Previews everything first; never overwrites or deletes existing folders.
+## Commands
 
-### `work rebase`
-
-Update your pull-request branch onto its base.
-
-```text
-$ work rebase
-Branch:  fdz-120-fix-player-data  (HEAD 9f8e7d6)
-Base:    origin/main  (from pull request #482)
-? Launch Agy? (y/N): y
-✓ Agy started in a new window
-```
-
-- Flags: `--base`, `--base-remote`, `--terminal`, `--no-copy`, `-y/--yes`.
-- Read-only preflight, then Agy rebases, resolves conflicts and pushes with a pinned `--force-with-lease`.
-- **WORK then checks the repository itself.** If Agy says "success" but Git disagrees, the run is reported as failed.
-- Your own Agy permissions must allow `git` — see [limitations](docs/USAGE.md#rebase-limitations--read-these).
-
-## Safe by design
-
-| WORK guarantees | Agy is *asked* to (an instruction, not a sandbox) |
+| Command | What it does |
 |---|---|
-| Previews, then asks **once**. | Work only on the task; never run tests or builds. |
-| Never force-pushes in `ship`; `rebase` uses only a pinned lease. | Avoid destructive Git. |
-| Never overwrites your files or writes to GitHub. | Never post pull-request comments. |
-| Never edits Agy's settings. | Report honestly. |
+| `work` | Open the TUI. |
+| `work ship` | Branch if needed, stage, commit and push. One confirmation; never force-pushes. |
+| `work agent` | Send a task to Claude Code and keep a complete record of the answer. |
+| `work workspace` | Create named folders and clone the same branches into each. |
+| `work rebase` | Have Claude rebase your pull-request branch onto its base and push it; WORK then verifies the result with Git. |
+| `work repo add\|list\|remove\|open\|info\|scan\|setup\|sync` | Manage the registered repositories, prepare them with Claude (`setup`) and re-sync dependencies (`sync`). |
+| `work db` | Show the local database: location, schema version, counts, integrity. |
+| `work setup` | Configure the Claude model and effort, Git defaults and directories. |
 
-Details: [the global pre-prompt and its limits](docs/USAGE.md#the-global-pre-prompt-and-its-limits).
+Every flag, exit code and example is in the [usage reference](docs/USAGE.md).
+
+## Claude and safety
+
+Claude Code (`claude -p`, stream-json) is the only AI agent WORK uses. Each task kind gets its own tool allow-list; WORK never uses `--dangerously-skip-permissions` or a fallback model, and it decides the outcome from structured facts (exit code, result status, refused actions, and for `rebase` the real Git state), never from Claude's wording.
+
+* `ship` never force-pushes, amends, stashes, resets, uses `--no-verify` or pushes the base branch.
+* `rebase` may only push with `--force-with-lease` pinned to a commit WORK checked. The runner's tool policy permits no other push.
+* WORK never writes to GitHub (the only call is the read-only `gh pr view`, which is optional).
+* Existing folders are never overwritten or deleted. Removing a task workspace refuses when anything is uncommitted and never uses `--force`.
+* Nothing runs automatically after `git pull`; syncing dependencies is an explicit key press.
+
+The prompt rules and the allow-list are instructions plus a permission filter, **not a sandbox**. Details: [tool permissions](docs/USAGE.md#claude-tool-permissions).
+
+## Where your data lives
+
+| Where | What |
+|---|---|
+| `~/.work/work.db` | One SQLite database: repository registry, task metadata, settings, task workspaces. |
+| `~/.work/config.toml` | WORK's own settings (Claude model, effort, Git defaults). |
+| `~/.work/reports/` | Combined reports of multi-repository setup runs. |
+| `<repo>/.work/history/` | One Markdown report per Claude task, with a short English and Arabic result. Secrets are redacted. |
+
+`<repo>/.work/` is hidden from Git through `.git/info/exclude`, not your `.gitignore`. `WORK_HOME` relocates `~/.work`.
+
+## Prerequisites
+
+* **Git** 2.25 or newer.
+* **Claude Code** installed and logged in, for `agent`, `rebase` and project setup.
+* **GitHub CLI** (`gh`) is optional: `rebase` uses it only to read the pull request and its base branch.
 
 ## Learn more
 

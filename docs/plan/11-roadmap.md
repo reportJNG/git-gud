@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 11 — Implementation Roadmap (one step = one commit, pushed)
 
 > **Rewritten 2026-12-03 per ADR-002 (15).** Progress legend: `[x]` = written and committed by the implementation agent, **not compiled, not run, not verified**. `[ ]` = not done. Owner checks are listed in [16](16-owner-checklist.md) and are all **pending**.

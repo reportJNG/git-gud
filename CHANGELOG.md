@@ -2,45 +2,34 @@
 
 All notable changes to WORK CLI are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). No version has been released yet.
 
-## [Unreleased]
+## [Unreleased] — 0.2.0: Claude, TUI, SQLite, task workspaces
 
-> Everything below is **code-complete but owner-unverified**: it was written and reviewed by reading only. Nothing has been compiled, tested, installed or run. See [`docs/plan/16-owner-checklist.md`](docs/plan/16-owner-checklist.md).
+Built and tested on Windows; Linux was type-checked only; the TUI event loop was not driven in a real terminal (see [`AGENTS.md`](AGENTS.md) §7). Design record: [`docs/plan/18-claude-tui-upgrade.md`](docs/plan/18-claude-tui-upgrade.md).
 
 ### Added
 
-- `work ship`: branch if needed, stage exactly what was previewed, show the staged result with warnings for secret-looking and generated files, ask for the commit message, one confirmation, commit (hooks run, message kept verbatim), push to an explicitly named branch, verify the push. Stops on a missing repository, detached HEAD, no commits, no remote, missing Git identity, a merge/rebase in progress, conflicts and an ambiguous base branch. Never force-pushes.
-- `work agent`: send a task (flag, file, pipe or interactive) to Agy in a separate terminal window, capture the structured result, copy it to the clipboard.
-- `work workspace`: create named workspaces and clone the selected branches into each; GitHub `/tree/<branch>` URLs (slashes preserved), HTTPS, `ssh://` and `user@host:path` sources; conflict detection that never overwrites; local-copy reuse by default with `--no-reuse`; partial-failure reporting.
-- `work rebase`: read-only preflight, base discovery from the pull request (`gh pr view`, read-only) with confirmation when it is not PR-confirmed, a built-in rebase task through the shared Agy runner, and an independent post-run check of the real Git state.
-- `work setup` (`--show`, `--reset`): WORK's own configuration with atomic writes and a backup of a malformed file. WORK never reads or edits Agy's settings.
-- One shared Agy runner: stream-json over stdin as the only transport (no `--print` fallback), a hidden session worker, session folders with raw logs and the response, outcome decided from the exit code, `result.status` and refused actions (`completed`, `incomplete`, `failed`, `interrupted`).
-- A fixed global pre-prompt prepended to every Agy task, with the user's task marked untrusted between random-token markers. It is an instruction, not a sandbox.
-- Clipboard support: Windows clipboard; Linux `wl-copy`, `xclip` or `xsel`. Never reports a copy that did not happen.
-- Windows (`scripts/install.ps1`) and Linux (`scripts/install.sh`) installers for prebuilt release binaries with SHA-256 verification, user-level install, and uninstall.
-- Tag-triggered release workflow that builds Windows and Linux binaries and creates a **draft** GitHub Release (never published automatically).
-- Planning and design documents in `docs/plan/`; the original Python specification is kept as a historical document.
+- **TUI** (bare `work`): file tree of the current repository, branch and Git status, shortcut legend, repository switcher (`Tab`), Claude task history with a report viewer (`H`), add repository (`A`), help (`?`), and the actions `1` ship, `2` Claude agent, `3` rebase, `4` workspace, `5` Claude Project Setup, `6` dependency sync. Safe terminal restoration, resize handling, redraw on change only, input locked while a job runs.
+- **SQLite** (`~/.work/work.db`, migrations, foreign keys, indexes) as the registry of repositories and the Claude task metadata; `~/.work/config.toml`; `~/.work/reports/`.
+- `work repo add | list | remove | open | info | scan | setup | sync` and `work db`. Removing a repository removes only its registration.
+- **Claude runner**: probes the installed CLI, uses only documented flags, Sonnet at low effort by default, no fallback model, per-task tool allow-list, outcome from structured facts plus read-only verification, interruption handling.
+- **Persistent task records**: `<repo>/.work/history/YYYY-MM-DD-NNN.md` (never overwritten) with a tiny bilingual (English / Arabic) result, plus a metadata row in SQLite. Secrets are redacted; `/.work/` is added to `.git/info/exclude`.
+- **Claude Project Setup**: clones missing repositories, inspects each one, installs dependencies only when safe, runs checks, writes `.work/environment.md`, verifies that nothing was committed and no `.env` changed, and records the result; dependency drift is detected from manifests/lockfiles and offered as an explicit sync.
+- **Main repositories and task workspaces**: two configurable roots (`~/Work/repo`, `~/Work/working`), startup initialisation and fast-forward-only updates (offline and auto-update switches), and `N` to create a task such as `fdz-71` across selected projects as Git worktrees with generated `<prefix>-71` branches, plus rename, move between Current and Old, inspect and safe removal.
 
-### Documentation
+### Changed
 
-- README rewritten as a short overview and a one-page landing site added at [`docs/index.html`](docs/index.html); the full command reference, configuration keys, exit codes and troubleshooting moved to [`docs/USAGE.md`](docs/USAGE.md).
-- `AGENTS.md` (rules, code map, invariants and tripwire tests for AI agents; `CLAUDE.md` imports it), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and a [`docs/README.md`](docs/README.md) index.
-- Module headers extended and item-level `///` documentation added across `src/` and the test helpers (comments only; no behaviour change).
+- `work agent` and `work rebase` run through Claude Code in the current terminal (no separate window, no clipboard). Existing safety guarantees are unchanged: `ship` never force-pushes or pushes the base branch; `rebase` pushes only with `--force-with-lease` pinned to a known commit and its result is verified against the real Git state.
+- Configuration moved from a JSON file in the platform config directory to `~/.work/config.toml` (git and workspace values are imported once). `sessions.*` and `agy.*` keys are gone; `claude.*` keys were added.
+- Dependencies: added `rusqlite` (bundled), `toml`, `ratatui`; removed `arboard` and `libc`.
 
-### Fixed in the static review (2026-12-04, not executed — see [`docs/plan/17-static-review.md`](docs/plan/17-static-review.md))
+### Removed
 
-- `work rebase` now refuses a branch that is behind or diverged from its remote branch, because the pinned `--force-with-lease` push would otherwise silently drop the remote's newer commits.
-- Windows worker window writes UTF-8 correctly (console code page set to 65001).
-- Windows installer edits the user PATH in the registry without expanding or reordering existing entries.
-- Both installers refuse to overwrite or remove a `work` file that does not look like WORK CLI (override with `-Force` / `--force`), and download over HTTPS only.
-- Release workflow actions are pinned to full commit SHAs.
-- Agy output handling: bounded line, text and diagnostic buffers; terminal escape sequences stripped from everything shown or logged; session folders and files are owner-only on Unix.
-- `work ship` keeps pushing to the remote a branch already tracks, warns when `--branch` is ignored, and refuses non-UTF-8 file names instead of mangling them.
-- Task markers use a nonce that cannot occur in the task; the start-up handshake waits 25 s and no longer implies failure while a slow window may still open.
-- Source-level consistency tests for release asset names, the draft-only workflow, the four-module rule and the shared runner.
+- All Google Antigravity (`agy`) integration: the session worker, terminal windows, clipboard copy, session folders, `--terminal`, `--no-copy`, the hidden `__worker` command and the Agy configuration.
 
-### Known limitations
+### Fixed
 
-- Not compiled, tested or run (see above). `Cargo.lock` is not committed; the owner generates it with `cargo generate-lockfile`.
-- Agy runs headless, so anything the user's own Agy permissions do not allow is refused. `work rebase` needs Agy to be allowed to run `git`.
-- On Windows closing the worker window relies on the console delivering the close signal to Agy; no Job Object is used. Orphan cleanup is unverified.
-- Windows and Linux on x86-64 only.
+- Two clippy findings in `ship.rs` (duplicate branches) and `workspace.rs` (dead assignment) that the first compile revealed; `cargo fmt` applied repository-wide.
+
+## Before this release: the first implementation
+
+The first implementation (ship, agent, workspace, rebase, setup, installers, release workflow) was written and statically reviewed without compiling; its details are in git history and in [`docs/plan/`](docs/plan/).

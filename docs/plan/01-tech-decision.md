@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 01 — Technology Decision (ADR-001)
 
 **Decision:** Implement WORK CLI in **Rust** (stable toolchain, edition 2021), shipped as one native binary named `work` (`work.exe` on Windows).

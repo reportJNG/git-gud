@@ -8,7 +8,7 @@
   duplicates, keeping every existing entry exactly as it was).
 
   It does not run `work`, does not run `work setup`, does not change the execution policy, does not
-  touch the machine PATH or any profile, and does not install Agy, Git or anything else.
+  touch the machine PATH or any profile, and does not install Claude Code, Git or anything else.
   Nothing downloaded is executed. Needs 64-bit Windows (x86-64) and Windows PowerShell 5.1 or newer.
 
 .PARAMETER Version
@@ -293,7 +293,7 @@ function Invoke-Install {
         }
         Write-Step '  work --help'
         Write-Step '  work setup'
-        Write-Step 'work agent and work rebase also need Google Antigravity CLI (agy), installed separately.'
+        Write-Step 'WORK needs Git and Claude Code (logged in) for the Claude workflows; both are installed separately.'
         Write-Step 'To update later, run this script again. To remove WORK, run it with -Uninstall.'
     }
     finally {

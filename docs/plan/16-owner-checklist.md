@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 16 — Owner Checklist (everything here is PENDING)
 
 The implementation agent has **not** run any of these. Nothing below may be treated as passed until the owner ticks it and notes the evidence (date, OS, Agy version, output).

@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 17 — Static Review Record (2026-12-04)
 
 A senior-level **read-only** review of the implementation on `impl/work-cli`: every source file, test, installer, workflow and document was read, and the Agy protocol was compared with the current official documentation. **Nothing was compiled, tested, linted, formatted, installed or run** (no Cargo command, no `agy`, no `work`, no installer, no workflow). Wording used throughout: *statically reviewed*, *corrected by inspection*, *not executed*, *requires owner verification*.

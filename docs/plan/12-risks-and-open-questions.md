@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 12 — Risks and Decisions
 
 > **Rewritten 2026-12-03 per ADR-002 (15).** Every earlier open question is resolved in 15; none is waiting on the owner. What remains is **risk that only the owner's machines can confirm**, tracked as pending owner checks (16).

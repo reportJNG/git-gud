@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 02 — Architecture
 
 > **Rewritten 2026-12-03 per ADR-002 (15).** Layout is `src/commands/` (the four feature modules) + `src/services/` (shared). Library crate + thin binary.

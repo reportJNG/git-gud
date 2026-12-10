@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 15 — Final Decisions (ADR-002)
 
 > **Status:** Accepted 2026-12-03 by the lead engineer under the owner's "autonomous implementation" brief. **Supersedes** every earlier plan item that conflicts with it, in particular the Agy permission **rule-set / policy-service** design (D11) from 05 §3, 08 §7 and 03 §3.

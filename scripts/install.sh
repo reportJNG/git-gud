@@ -11,7 +11,7 @@
 #   ./scripts/install.sh --force           replace/remove a 'work' file that does not look like WORK CLI
 #
 # It never uses sudo, never edits shell startup files, never runs `work`, never runs `work setup`,
-# and never installs Agy, Git or anything else. Nothing that is downloaded is executed.
+# and never installs Claude Code, Git or anything else. Nothing that is downloaded is executed.
 
 set -eu
 # `pipefail` is not available in every POSIX shell; use it where it exists.
@@ -226,5 +226,5 @@ else
 fi
 say "  work --help"
 say "  work setup"
-say "work agent and work rebase also need Google Antigravity CLI (agy), installed separately."
+say "WORK needs Git and Claude Code (logged in) for the Claude workflows; both are installed separately."
 say "For the clipboard on Linux install wl-clipboard (Wayland) or xclip / xsel (X11)."

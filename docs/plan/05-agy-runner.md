@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 05 — Shared Agy Runner (used by `agent` and `rebase`)
 
 > **Rewritten 2026-12-03 per ADR-002 (15).** Supersedes the earlier rule-set / policy-service design. Facts: 13. Agy is the only agent. stream-json is the only transport.

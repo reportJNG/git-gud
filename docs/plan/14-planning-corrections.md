@@ -1,3 +1,5 @@
+> **Historical.** Parts of this document describe the Agy integration, which was removed. Where it differs from the code, [ADR-003 (18-claude-tui-upgrade.md)](18-claude-tui-upgrade.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) govern.
+
 # 14 — Planning Corrections (owner review, 2026-12-03)
 
 > **Superseded in part by ADR-002 (15):** correction 5 (Agy rule sets and rebase `accept-edits`) was replaced by the always-prepended global pre-prompt, honest enforcement layers, and post-run Git verification. The other corrections stand.
