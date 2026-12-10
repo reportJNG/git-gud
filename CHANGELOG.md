@@ -6,6 +6,10 @@ All notable changes to WORK CLI are recorded here. The format follows [Keep a Ch
 
 Built and tested on Windows; Linux was type-checked only; the TUI event loop was not driven in a real terminal (see [`AGENTS.md`](AGENTS.md) §7). Design record: [`docs/plan/18-claude-tui-upgrade.md`](docs/plan/18-claude-tui-upgrade.md).
 
+### Changed
+
+- **TUI redesign** (no change to keys or behaviour): one design system (src/tui/theme.rs: opaque RGB palette, panels, size classes, footer packing) used by every screen; the whole frame is painted with a solid background so panels are no longer transparent; header with repository, branch and workspace counts; Git status and recent Claude tasks as separate panels; footer hints packed as whole key chips so none is clipped; dialogs clamped inside the terminal; first-launch setup reworked as onboarding with the focused field, validation error and key hints always visible. Verified with `TestBackend` renders at many sizes only; not yet looked at in a real terminal.
+
 ### Added
 
 - **TUI** (bare `work`): file tree of the current repository, branch and Git status, shortcut legend, repository switcher (`Tab`), Claude task history with a report viewer (`H`), add repository (`A`), help (`?`), and the actions `1` ship, `2` Claude agent, `3` rebase, `4` workspace, `5` Claude Project Setup, `6` dependency sync. Safe terminal restoration, resize handling, redraw on change only, input locked while a job runs.

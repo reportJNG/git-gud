@@ -179,6 +179,7 @@ Each starts with an identity block (`Name:`, `Description:`, `Responsibility:`) 
 |---|---|
 | `mod.rs` | Event loop, terminal guard, panic hook, effect execution (database, Git, files, jobs), suspend/resume for interactive commands. Entry: `run`, `restore_terminal`. |
 | `app.rs` | `App`, `Screen`, `Mode`, `Effect`, `SHORTCUTS` and the pure `handle_key`. |
+| `theme.rs` | The design system: palette, styles, panels, size classes, pure footer/dialog layout helpers. |
 | `view.rs` | `render(frame, &App)`: header, tree, Git status or workspace details, legend, and every screen. |
 | `tree.rs` | Lazily expanded file tree of the selected repository. |
 | `jobs.rs` | Background jobs and their progress/outcome messages. |
