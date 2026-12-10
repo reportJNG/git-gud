@@ -24,4 +24,4 @@ Steps:
 
 If any action is refused or denied, do not try another way to achieve it. Stop and report what was refused.
 
-Final answer: a short plain-text summary of what was rebased onto what, which files had conflicts and how each was resolved, the pushed commit id, anything that was refused, and anything the human should double-check. This summary goes to the terminal and clipboard only; do not post it anywhere.
+Final answer: a short plain-text summary of what was rebased onto what, which files had conflicts and how each was resolved, the pushed commit id, anything that was refused, and anything the human should double-check. This summary is saved in WORK's report only; do not post it anywhere.

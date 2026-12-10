@@ -18,6 +18,8 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, IsTerminal, Write};
 
 use crate::errors::{io_err, Result, WorkError};
+use crate::services::claude_events::RunState;
+use crate::services::claude_runner::{Progress, RunReport};
 
 /// Print the command heading, `WORK / <NAME>`, followed by a blank line.
 pub fn heading(name: &str) {
@@ -57,6 +59,42 @@ pub fn error(err: &WorkError) {
 /// Whether standard input is an interactive terminal (as opposed to a pipe or file).
 pub fn stdin_is_tty() -> bool {
     io::stdin().is_terminal()
+}
+
+/// Print one runner progress event as a plain line (the non-TUI commands pass this to the runner).
+pub fn print_progress(event: Progress) {
+    match &event {
+        Progress::Started { task_id, report } => {
+            info(&format!("Task #{task_id}; the report is saved at {}", report.display()));
+        }
+        Progress::Note(note) => warn(note),
+        Progress::Model(model) => info(&format!("Model in use: {model}")),
+        Progress::Text(text) => {
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                info(&format!("  {line}"));
+            }
+        }
+        Progress::Tool(tool) => info(&format!("  · {tool}")),
+    }
+}
+
+/// Print the end of a run: the honest status line, the bilingual result and where the report is.
+pub fn print_run(report: &RunReport) {
+    blank();
+    match report.state {
+        RunState::Completed => ok(&report.reason),
+        RunState::Incomplete | RunState::Interrupted => warn(&report.reason),
+        RunState::Failed => fail(&report.reason),
+    }
+    info("EN");
+    for bullet in &report.summary.en {
+        info(&format!("  - {bullet}"));
+    }
+    info("AR");
+    for bullet in &report.summary.ar {
+        info(&format!("  - {bullet}"));
+    }
+    info(&format!("Report: {}", report.report_path.display()));
 }
 
 /// Shorten to at most `max` characters (not bytes), adding an ellipsis when cut.
