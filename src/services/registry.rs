@@ -50,6 +50,10 @@ pub struct Repository {
     pub last_setup_at: Option<String>,
     /// Fingerprint of the dependency manifests and lockfiles when setup last succeeded.
     pub deps_fingerprint: Option<String>,
+    /// Project type label (`api`, `web`, ...), for display.
+    pub project_type: Option<String>,
+    /// Branch prefix for task workspaces (`fdz`), configured once.
+    pub branch_prefix: Option<String>,
 }
 
 /// What `add_repository` needs; everything else is filled in by the database.
@@ -60,6 +64,8 @@ pub struct NewRepository {
     pub remote_url: Option<String>,
     pub default_branch: Option<String>,
     pub last_branch: Option<String>,
+    pub project_type: Option<String>,
+    pub branch_prefix: Option<String>,
 }
 
 /// One Claude task (a row of the history).
@@ -110,7 +116,7 @@ pub struct TaskResult {
     pub summary_ar: Option<String>,
 }
 
-const REPO_COLUMNS: &str = "id, name, path, remote_url, default_branch, last_branch, registered_at, last_opened_at, last_setup_status, last_setup_at, deps_fingerprint";
+const REPO_COLUMNS: &str = "id, name, path, remote_url, default_branch, last_branch, registered_at, last_opened_at, last_setup_status, last_setup_at, deps_fingerprint, project_type, branch_prefix";
 const TASK_COLUMNS: &str = "id, repository_id, repo_name, repo_path, task_type, prompt, model, started_at, finished_at, status, report_path, summary_en, summary_ar";
 
 fn repo_from_row(row: &Row) -> rusqlite::Result<Repository> {
@@ -126,6 +132,8 @@ fn repo_from_row(row: &Row) -> rusqlite::Result<Repository> {
         last_setup_status: row.get(8)?,
         last_setup_at: row.get(9)?,
         deps_fingerprint: row.get(10)?,
+        project_type: row.get(11)?,
+        branch_prefix: row.get(12)?,
     })
 }
 
@@ -199,15 +207,17 @@ pub fn add_repository(conn: &Connection, new: &NewRepository) -> Result<Reposito
         )));
     }
     conn.execute(
-        "INSERT INTO repositories (name, path, remote_url, default_branch, last_branch, registered_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO repositories (name, path, remote_url, default_branch, last_branch, registered_at, project_type, branch_prefix)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             new.name,
             new.path,
             new.remote_url,
             new.default_branch,
             new.last_branch,
-            clock::now_string()
+            clock::now_string(),
+            new.project_type,
+            new.branch_prefix
         ],
     )
     .map_err(db_err("registering a repository"))?;
@@ -369,6 +379,33 @@ pub fn counts(conn: &Connection) -> Result<(i64, i64)> {
     Ok((repos, tasks))
 }
 
+/// A branch prefix is 1 to 10 ASCII letters or digits (it becomes part of branch names such as
+/// `fdz-71`). Returned lower-case.
+pub fn validate_prefix(prefix: &str) -> Result<String> {
+    let p = prefix.trim().to_lowercase();
+    if p.is_empty() || p.len() > 10 || !p.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(WorkError::Invalid(format!(
+            "branch prefix {prefix:?} must be 1 to 10 letters or digits (for example fdz)"
+        )));
+    }
+    Ok(p)
+}
+
+/// Set the project type and branch prefix of a repository (either may be cleared with `None`).
+pub fn set_project_info(
+    conn: &Connection,
+    id: i64,
+    project_type: Option<&str>,
+    branch_prefix: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE repositories SET project_type = ?2, branch_prefix = ?3 WHERE id = ?1",
+        params![id, project_type, branch_prefix],
+    )
+    .map_err(db_err("updating a project"))?;
+    Ok(())
+}
+
 /// A readable name for a repository folder: its last path component.
 pub fn name_from_path(path: &Path) -> String {
     path.file_name()
@@ -389,6 +426,8 @@ mod tests {
             remote_url: Some("https://github.com/o/r.git".to_string()),
             default_branch: Some("main".to_string()),
             last_branch: Some("main".to_string()),
+            project_type: None,
+            branch_prefix: None,
         }
     }
 

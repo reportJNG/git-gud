@@ -15,6 +15,7 @@
 //! executable = "C:\\...\\claude.exe"   # absolute path to the Claude Code CLI; unset = `claude` on PATH
 //! model = "sonnet"               # passed to `claude --model`; never replaced by another model
 //! effort = "low"                 # low | medium | high | xhigh | max; passed to `claude --effort`
+//! allowed_tools = ["Bash(cargo test *)"]   # optional extra `--allowedTools` for `agent` tasks
 //!
 //! [git]
 //! default_remote = "origin"      # no whitespace, must not start with "-"
@@ -53,6 +54,9 @@ pub struct ClaudeConfig {
     pub model: String,
     /// Effort level for `--effort` (default `low`).
     pub effort: String,
+    /// Extra tool permissions for `agent` tasks (for example `"Bash(cargo test *)"`), passed to
+    /// `--allowedTools`. Empty by default: agent tasks may only read, edit files and inspect Git.
+    pub allowed_tools: Vec<String>,
 }
 
 impl Default for ClaudeConfig {
@@ -61,6 +65,7 @@ impl Default for ClaudeConfig {
             executable: None,
             model: "sonnet".to_string(),
             effort: "low".to_string(),
+            allowed_tools: Vec::new(),
         }
     }
 }
@@ -182,6 +187,9 @@ impl Config {
         }
         if let Some(exe) = &self.claude.executable {
             validate_claude_path(exe)?;
+        }
+        if let Some(bad) = self.claude.allowed_tools.iter().find(|t| t.trim().is_empty() || t.contains(['\n', ','])) {
+            return Err(WorkError::Invalid(format!("claude.allowed_tools entries must be non-empty and contain no comma or newline, got {bad:?}")));
         }
         validate_ref_like("git.default_remote", &self.git.default_remote)?;
         if let Some(branch) = &self.git.base_branch {

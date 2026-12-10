@@ -1623,3 +1623,8 @@ pub fn clone_captured(url: &str, dest: &Path, branch: Option<&str>) -> Result<Gi
     args.extend(["--", url, dest_text]);
     run_git(parent, &args, None, &[("GIT_TERMINAL_PROMPT", "0")])
 }
+
+/// Full commit id of `HEAD`; `None` in a repository without commits.
+pub fn head_commit(root: &Path) -> Result<Option<String>> {
+    rev_parse_opt(root, "HEAD")
+}

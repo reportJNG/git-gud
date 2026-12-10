@@ -1,10 +1,11 @@
 //! Command-line definitions (clap) for `work`.
 //!
 //! Responsibility: describe the command tree, flags and help text — nothing else. Dispatch lives
-//! in `main.rs`; behaviour lives in `commands/*`, `setup.rs` and `worker.rs`.
+//! in `main.rs`; behaviour lives in `commands/*`, `repo.rs`, `setup.rs` and the TUI.
 //!
-//! Command tree: `work [ship | agent | workspace | rebase | setup]` plus the hidden `__worker`
-//! (started by the runner in the Agy window, never typed by users). `work` alone prints help.
+//! Command tree: `work` (no arguments) opens the TUI; `work [ship | agent | workspace | rebase |
+//! repo | db | setup]` are the non-interactive entry points, all kept working exactly as before
+//! except that `agent` and `rebase` now use Claude Code.
 //!
 //! Note for editors: in clap's derive API the `///` comment on a field or variant IS its `--help`
 //! text, and a `///` comment on the `Args`/`Subcommand` types themselves would also feed the help
@@ -16,38 +17,38 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::config::TerminalMode;
-
-// Root of the command line. `command` is optional so that a bare `work` shows help.
+// Root of the command line. `command` is optional so that a bare `work` opens the TUI.
 #[derive(Debug, Parser)]
 #[command(
     name = "work",
     version,
-    about = "WORK CLI: ship, agent, workspace and rebase workflows",
+    about = "WORK CLI: a small terminal workspace for your repositories (ship, rebase, workspaces, Claude tasks)",
     propagate_version = true,
-    after_help = "Run `work setup` once to configure WORK. Agy (Google Antigravity CLI) is a separate prerequisite for `agent` and `rebase`."
+    after_help = "Run `work` with no arguments to open the TUI. Run `work setup` once to configure WORK. Claude Code is a separate prerequisite for `agent`, `rebase` and Claude Project Setup."
 )]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
 }
 
-// The subcommands: four features, `setup`, and the hidden internal worker.
+// The subcommands: the four classic features, repository registry, database info, and setup.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Ship Git Changes: stage, commit and push the current work on a feature branch.
     Ship(ShipArgs),
-    /// Run Agy Prompt: send a task to Agy in a separate terminal and copy its response.
+    /// Run Claude Prompt: send a task to Claude Code and keep a complete record of the answer.
     Agent(AgentArgs),
     /// Create Branch Workspaces: create named directories and clone the chosen branches into each.
     Workspace(WorkspaceArgs),
-    /// Rebase and Update PR: have Agy rebase the current branch onto its base and push it.
+    /// Rebase and Update PR: have Claude rebase the current branch onto its base and push it.
     Rebase(RebaseArgs),
-    /// Configure WORK (terminal mode, clipboard, defaults). Never touches Agy's settings.
+    /// Manage the registered repositories (stored in the local SQLite database).
+    #[command(subcommand)]
+    Repo(RepoCommand),
+    /// Show the local database: location, schema version, counts and integrity.
+    Db,
+    /// Configure WORK (Claude model and effort, Git defaults, directories).
     Setup(SetupArgs),
-    /// Internal: runs one Agy session in the window opened by `work agent` / `work rebase`.
-    #[command(name = "__worker", hide = true)]
-    Worker(WorkerArgs),
 }
 
 // Flags of `work ship` (handler: `commands::ship`).
@@ -67,19 +68,13 @@ pub struct ShipArgs {
 // Flags of `work agent` (handler: `commands::agent`). `--prompt` and `--prompt-file` conflict.
 #[derive(Debug, Args)]
 pub struct AgentArgs {
-    /// The task for Agy (otherwise you are asked for it, or it is read from a pipe).
+    /// The task for Claude (otherwise you are asked for it, or it is read from a pipe).
     #[arg(short, long, conflicts_with = "prompt_file")]
     pub prompt: Option<String>,
     /// Read the task from a UTF-8 text file.
     #[arg(short = 'f', long)]
     pub prompt_file: Option<PathBuf>,
-    /// Where to run Agy: new window, this terminal, or auto (default: from `work setup`).
-    #[arg(long, value_enum)]
-    pub terminal: Option<TerminalMode>,
-    /// Do not copy Agy's response to the clipboard.
-    #[arg(long)]
-    pub no_copy: bool,
-    /// Working directory for Agy (default: the Git repository root, else the current directory).
+    /// Working directory for Claude (default: the Git repository root, else the current directory).
     #[arg(long)]
     pub cwd: Option<PathBuf>,
 }
@@ -107,12 +102,6 @@ pub struct RebaseArgs {
     /// Remote that holds the base branch (needed for pull requests from a fork).
     #[arg(long)]
     pub base_remote: Option<String>,
-    /// Where to run Agy: new window, this terminal, or auto (default: from `work setup`).
-    #[arg(long, value_enum)]
-    pub terminal: Option<TerminalMode>,
-    /// Do not copy Agy's response to the clipboard.
-    #[arg(long)]
-    pub no_copy: bool,
     /// Skip the final confirmation when the base branch was confirmed by a pull request or --base.
     #[arg(short, long)]
     pub yes: bool,
@@ -129,11 +118,78 @@ pub struct SetupArgs {
     pub reset: bool,
 }
 
-// Argument of the hidden `work __worker <session_id>` (handler: `worker::main`).
+// Subcommands of `work repo` (handler: `repo::main`).
+#[derive(Debug, Subcommand)]
+pub enum RepoCommand {
+    /// Register an existing Git repository.
+    Add(RepoAddArgs),
+    /// List the registered repositories.
+    List,
+    /// Remove a repository's registration. The directory itself is never touched.
+    Remove(RepoRemoveArgs),
+    /// Mark a repository as opened and show it in the TUI.
+    Open(RepoIdArgs),
+    /// Show everything WORK knows about a repository.
+    Info(RepoIdArgs),
+    /// Find Git repositories below a directory and register the new ones.
+    Scan(RepoScanArgs),
+    /// Claude Project Setup: prepare one repository, or all of them when no id is given.
+    Setup(RepoSetupArgs),
+    /// Safely synchronise a repository's dependencies after its manifests changed.
+    Sync(RepoIdArgs),
+}
+
+// Arguments of `work repo add`.
 #[derive(Debug, Args)]
-pub struct WorkerArgs {
-    /// Session id created by the runner.
-    pub session_id: String,
+pub struct RepoAddArgs {
+    /// Path of the repository (any folder inside it also works).
+    pub path: PathBuf,
+    /// Display name (default: the folder name).
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Branch prefix used when creating task workspaces, for example `fdz`.
+    #[arg(long)]
+    pub prefix: Option<String>,
+    /// Project type label, for example `api` or `web`.
+    #[arg(long = "type")]
+    pub project_type: Option<String>,
+}
+
+// Arguments of `work repo remove`.
+#[derive(Debug, Args)]
+pub struct RepoRemoveArgs {
+    /// Repository id (see `work repo list`).
+    pub id: i64,
+    /// Do not ask for confirmation.
+    #[arg(short, long)]
+    pub yes: bool,
+}
+
+// A command that only needs a repository id.
+#[derive(Debug, Args)]
+pub struct RepoIdArgs {
+    /// Repository id (see `work repo list`).
+    pub id: i64,
+}
+
+// Arguments of `work repo scan`.
+#[derive(Debug, Args)]
+pub struct RepoScanArgs {
+    /// Directory to search (up to three levels deep).
+    pub directory: PathBuf,
+    /// Register what was found without asking.
+    #[arg(short, long)]
+    pub yes: bool,
+}
+
+// Arguments of `work repo setup`.
+#[derive(Debug, Args)]
+pub struct RepoSetupArgs {
+    /// Repository id; without it every registered repository is prepared.
+    pub id: Option<i64>,
+    /// Do not ask for confirmation.
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 #[cfg(test)]
@@ -153,18 +209,19 @@ mod tests {
     }
 
     #[test]
-    fn four_features_plus_setup_parse() {
-        for name in ["ship", "agent", "workspace", "rebase", "setup"] {
+    fn the_classic_commands_still_parse() {
+        for name in ["ship", "agent", "workspace", "rebase", "setup", "db"] {
             assert!(Cli::try_parse_from(["work", name]).is_ok(), "{name}");
         }
     }
 
     #[test]
-    fn worker_is_hidden_but_parses() {
-        let cli = Cli::try_parse_from(["work", "__worker", "abc"]).unwrap();
-        assert!(matches!(cli.command, Some(Command::Worker(_))));
-        let help = Cli::command().render_help().to_string();
-        assert!(!help.contains("__worker"));
+    fn agy_leftovers_are_gone() {
+        assert!(Cli::try_parse_from(["work", "agent", "--terminal", "current"]).is_err());
+        assert!(Cli::try_parse_from(["work", "rebase", "--no-copy"]).is_err());
+        assert!(Cli::try_parse_from(["work", "__worker", "abc"]).is_err());
+        let help = Cli::command().render_help().to_string().to_lowercase();
+        assert!(!help.contains("agy") && !help.contains("antigravity"));
     }
 
     #[test]
@@ -173,9 +230,23 @@ mod tests {
     }
 
     #[test]
-    fn terminal_flag_accepts_only_known_modes() {
-        assert!(Cli::try_parse_from(["work", "agent", "--terminal", "current"]).is_ok());
-        assert!(Cli::try_parse_from(["work", "agent", "--terminal", "sometimes"]).is_err());
+    fn repo_subcommands_parse() {
+        for args in [
+            vec!["work", "repo", "add", "."],
+            vec!["work", "repo", "add", ".", "--prefix", "fdz", "--type", "api"],
+            vec!["work", "repo", "list"],
+            vec!["work", "repo", "remove", "3", "--yes"],
+            vec!["work", "repo", "open", "3"],
+            vec!["work", "repo", "info", "3"],
+            vec!["work", "repo", "scan", "/work"],
+            vec!["work", "repo", "setup"],
+            vec!["work", "repo", "setup", "2"],
+            vec!["work", "repo", "sync", "2"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
+        }
+        assert!(Cli::try_parse_from(["work", "repo", "remove"]).is_err());
+        assert!(Cli::try_parse_from(["work", "repo", "open", "abc"]).is_err());
     }
 
     #[test]

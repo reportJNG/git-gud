@@ -176,36 +176,58 @@ fn looks_like_secret_value(value: &str) -> bool {
     has_digit || has_symbol || (has_upper && has_lower)
 }
 
-/// Redact `NAME=value`, `NAME: value` and `"name": "value"` when the name looks like a credential
-/// and the value looks like a real secret. The separator and the surrounding text are kept.
+/// Redact `NAME=value`, `NAME: value` and `"name": "value"` pairs (anywhere in the line) when the
+/// name looks like a credential and the value looks like a real secret. Only the value is
+/// replaced; the name, the separator and the surrounding text are kept.
 fn redact_pairs(line: &str) -> String {
-    let Some(sep) = line.find(['=', ':']) else {
-        return line.to_string();
-    };
-    let (head, tail) = line.split_at(sep);
-    let key = head
-        .trim()
-        .trim_start_matches("export ")
-        .trim_matches(|c: char| c == '"' || c == '\'' || c == '`' || c == '-' || c == '*' || c == ' ');
-    if key.is_empty() || key.contains(' ') || !looks_secret_name(key) {
-        return line.to_string();
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0usize;
+    let mut search_from = 0usize;
+    while let Some(rel) = line[search_from..].find(['=', ':']) {
+        let sep = search_from + rel;
+        search_from = sep + 1;
+        // the name: the run of name characters just before the separator
+        let key_start = line[..sep]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\'' | '`'))
+            .last()
+            .map(|(i, _)| i)
+            .unwrap_or(sep);
+        let key = line[key_start..sep].trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '-' | '.'));
+        if key.is_empty() || !looks_secret_name(key) {
+            continue;
+        }
+        // the value: optional spaces, then a quoted string or a run up to whitespace
+        let after = &line[sep + 1..];
+        let spaces = after.len() - after.trim_start().len();
+        let value_start = sep + 1 + spaces;
+        let rest = &line[value_start..];
+        let (token_len, quoted) = match rest.chars().next() {
+            Some(q @ ('"' | '\'' | '`')) => match rest[1..].find(q) {
+                Some(end) => (end + 2, true),
+                None => (rest.len(), true),
+            },
+            _ => (rest.find(char::is_whitespace).unwrap_or(rest.len()), false),
+        };
+        let token = &rest[..token_len];
+        let inner = if quoted {
+            token.trim_matches(|c: char| matches!(c, '"' | '\'' | '`'))
+        } else {
+            token.trim_end_matches([',', ';'])
+        };
+        if !looks_like_secret_value(inner) {
+            continue;
+        }
+        let kept_tail = if quoted { "" } else { &token[inner.len()..] };
+        out.push_str(&line[cursor..value_start]);
+        out.push_str(REDACTED);
+        out.push_str(kept_tail);
+        cursor = value_start + token_len;
+        search_from = cursor.max(search_from);
     }
-    let value_part = &tail[1..];
-    let leading = value_part.len() - value_part.trim_start().len();
-    let raw = value_part.trim();
-    let trailing_comma = raw.ends_with(',');
-    let unquoted = raw
-        .trim_end_matches(',')
-        .trim_matches(|c: char| c == '"' || c == '\'' || c == '`');
-    if !looks_like_secret_value(unquoted) {
-        return line.to_string();
-    }
-    format!(
-        "{head}{}{}{REDACTED}{}",
-        &tail[..1],
-        &value_part[..leading],
-        if trailing_comma { "," } else { "" }
-    )
+    out.push_str(&line[cursor..]);
+    out
 }
 
 /// Replace every `-----BEGIN ... PRIVATE KEY-----` block (through its END line, or the end of the

@@ -31,7 +31,7 @@ use crate::ui;
 
 /// The schema, as an ordered list of migrations. Append new ones; never edit an applied one.
 pub const MIGRATIONS: &[&str] = &[
-    // 1: repository registry and task history
+    // 1: repository (project) registry, task history, settings and task workspaces
     "
     CREATE TABLE repositories (
         id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -44,7 +44,9 @@ pub const MIGRATIONS: &[&str] = &[
         last_opened_at    TEXT,
         last_setup_status TEXT,
         last_setup_at     TEXT,
-        deps_fingerprint  TEXT
+        deps_fingerprint  TEXT,
+        project_type      TEXT,
+        branch_prefix     TEXT
     );
 
     CREATE TABLE tasks (
@@ -67,6 +69,36 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE INDEX idx_tasks_started    ON tasks(started_at DESC);
     CREATE INDEX idx_tasks_status     ON tasks(status);
     CREATE INDEX idx_repositories_opened ON repositories(last_opened_at DESC);
+
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+
+    CREATE TABLE workspaces (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        name           TEXT NOT NULL UNIQUE,
+        path           TEXT NOT NULL UNIQUE,
+        status         TEXT NOT NULL DEFAULT 'current' CHECK (status IN ('current', 'old')),
+        created_at     TEXT NOT NULL,
+        last_opened_at TEXT
+    );
+
+    CREATE TABLE workspace_repos (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id  INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        repository_id INTEGER REFERENCES repositories(id) ON DELETE SET NULL,
+        project_name  TEXT NOT NULL,
+        dir_name      TEXT NOT NULL,
+        path          TEXT NOT NULL,
+        branch        TEXT NOT NULL,
+        created_at    TEXT NOT NULL,
+        UNIQUE (workspace_id, dir_name)
+    );
+
+    CREATE INDEX idx_workspaces_status ON workspaces(status, created_at DESC);
+    CREATE INDEX idx_workspace_repos_workspace ON workspace_repos(workspace_id);
+    CREATE INDEX idx_workspace_repos_repository ON workspace_repos(repository_id);
     ",
 ];
 
@@ -274,12 +306,12 @@ mod tests {
         let tables: i64 = db
             .conn()
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('repositories','tasks')",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('repositories','tasks','settings','workspaces','workspace_repos')",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(tables, 2);
+        assert_eq!(tables, 5);
         let fk: i64 = db.conn().query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
         assert_eq!(fk, 1);
     }

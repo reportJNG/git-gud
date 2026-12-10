@@ -92,6 +92,17 @@ pub fn expand_tilde(input: &str) -> PathBuf {
     expand_tilde_with(input, home.as_deref())
 }
 
+/// The canonical form of an existing path without the Windows `\?` verbatim prefix, so stored
+/// paths read normally and compare equal to what users type.
+pub fn canonical_clean(path: &Path) -> io::Result<PathBuf> {
+    let canonical = fs::canonicalize(path)?;
+    let text = canonical.to_string_lossy();
+    Ok(match text.strip_prefix("\\\\?\\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => canonical,
+    })
+}
+
 /// Make `path` absolute (relative to `cwd`) and resolve `.` and `..` lexically. The path does not
 /// need to exist. Symlinks are not resolved.
 pub fn absolute_normalized(path: &Path, cwd: &Path) -> PathBuf {
