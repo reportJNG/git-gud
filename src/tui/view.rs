@@ -38,10 +38,6 @@ fn selected() -> Style {
 }
 use theme::status_style;
 use theme::wrap_line;
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
-    theme::dialog_rect(area, width, height)
-}
-
 /// Draw the whole UI.
 pub fn render(frame: &mut Frame, app: &App) {
     let area = frame.area();
@@ -570,211 +566,410 @@ fn draw_workspace_detail(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-// ───────────────────────────── overlays ─────────────────────────────
+// ───────────────────────────── dialogs ─────────────────────────────
 
+/// Clear `rect`, draw the dialog frame and return the padded content area.
 fn overlay(frame: &mut Frame, rect: Rect, title: &str) -> Rect {
     frame.render_widget(Clear, rect);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" {title} "));
+    let block = theme::dialog(title);
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
-    inner
+    Rect {
+        x: inner.x + 1.min(inner.width / 2),
+        y: inner.y,
+        width: inner.width.saturating_sub(2),
+        height: inner.height,
+    }
+}
+
+/// Split a dialog's content into the body and a one-row hint line at the bottom.
+fn body_and_hints(inner: Rect) -> (Rect, Rect) {
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(1), Constraint::Length(1)])
+        .split(inner);
+    (parts[0], parts[1])
+}
+
+/// The key hints of a dialog, as chips on the dialog background. Hints that do not fit are dropped
+/// whole (never cut in half); the last one (the way out) is kept.
+fn dialog_hints(hints: &[(&str, &str)], width: u16) -> Line<'static> {
+    let width = width as usize;
+    let cell = |k: &str, l: &str| k.chars().count() + 2 + 1 + l.chars().count() + 2;
+    let mut shown: Vec<(&str, &str)> = Vec::new();
+    let mut used = 0;
+    let (last, rest) = hints.split_last().expect("a dialog has at least one hint");
+    let reserve = cell(last.0, last.1);
+    for &(k, l) in rest {
+        if used + cell(k, l) + reserve <= width {
+            used += cell(k, l);
+            shown.push((k, l));
+        }
+    }
+    shown.push(*last);
+    let mut spans = Vec::new();
+    for (k, l) in shown {
+        spans.push(Span::styled(format!(" {k} "), theme::key_chip()));
+        spans.push(Span::styled(
+            format!(" {l}  "),
+            theme::on_dialog(theme::muted()),
+        ));
+    }
+    Line::from(spans)
+}
+
+/// The last `max` characters of `s`, with a leading ellipsis when cut (the end of a path or a
+/// prompt is the part being typed).
+fn tail_chars(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    let mut out = String::from("…");
+    out.extend(s.chars().skip(n - max.saturating_sub(1)));
+    out
+}
+
+fn dlg_text() -> Style {
+    theme::on_dialog(theme::text())
+}
+
+fn dlg_muted() -> Style {
+    theme::on_dialog(theme::muted())
+}
+
+fn dlg_strong() -> Style {
+    theme::on_dialog(theme::strong())
+}
+
+/// The error line of a dialog: always its own prominent row, never mixed into other content.
+fn error_line(message: &str, width: usize) -> Line<'static> {
+    Line::from(Span::styled(
+        format!("✗ {}", truncate_chars(message, width.saturating_sub(3))),
+        theme::on_dialog(theme::err()),
+    ))
 }
 
 fn draw_picker(frame: &mut Frame, app: &App, cursor: usize, area: Rect) {
-    let rect = centered(area, 60, (app.repos.len() as u16 + 4).min(area.height));
-    let inner = overlay(
-        frame,
-        rect,
-        "Switch repository (Enter selects, Esc cancels)",
-    );
+    let rect = theme::dialog_rect(area, 72, app.repos.len() as u16 + 5);
+    let inner = overlay(frame, rect, "Switch repository");
+    let (body, hints) = body_and_hints(inner);
+    let name_w = (body.width as usize / 3).clamp(10, 28);
+    let path_w = (body.width as usize).saturating_sub(name_w + 5);
     let items: Vec<ListItem> = app
         .repos
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            let mark = if app.current == Some(i) { "●" } else { " " };
-            ListItem::new(format!(
-                "{mark} {:<24} {}",
-                truncate_chars(&r.name, 24),
-                truncate_chars(&r.path, 40)
-            ))
+            let mark = if app.current == Some(i) {
+                theme::DOT
+            } else {
+                " "
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{mark} "), theme::on_dialog(theme::ok())),
+                Span::styled(
+                    format!("{:<name_w$} ", truncate_chars(&r.name, name_w)),
+                    dlg_strong(),
+                ),
+                Span::styled(tail_chars(&r.path, path_w), dlg_muted()),
+            ]))
         })
         .collect();
     let mut state = ListState::default();
     state.select(Some(cursor.min(app.repos.len().saturating_sub(1))));
     frame.render_stateful_widget(
-        List::new(items).highlight_style(selected()),
-        inner,
+        List::new(items)
+            .style(dlg_text())
+            .highlight_style(selected()),
+        body,
         &mut state,
+    );
+    frame.render_widget(
+        Paragraph::new(dialog_hints(
+            &[("↑↓", "move"), ("Enter", "switch"), ("Esc", "cancel")],
+            hints.width,
+        )),
+        hints,
     );
 }
 
 fn draw_input(frame: &mut Frame, input: &crate::tui::app::InputState, area: Rect) {
-    let height = if input.multiline { 14 } else { 7 };
-    let rect = centered(area, area.width.saturating_sub(8).clamp(30, 90), height);
+    let height = if input.multiline { 16 } else { 9 };
+    let rect = theme::dialog_rect(area, area.width.saturating_sub(8).clamp(30, 90), height);
     let inner = overlay(frame, rect, &input.title);
+    let (body, hints) = body_and_hints(inner);
+    let width = body.width as usize;
     let mut lines = vec![
-        Line::from(Span::styled(input.hint.clone(), dim())),
+        Line::from(Span::styled(input.hint.clone(), dlg_muted())),
         Line::default(),
     ];
+    // The text being typed sits in a highlighted field; long input keeps its end (and the cursor)
+    // in view.
+    let field = Style::default().fg(theme::FG).bg(theme::SELECT_BG);
     let mut text = input.text.clone();
     text.push('▏');
     for l in text.split('\n') {
-        lines.push(Line::from(l.to_string()));
+        for part in theme::wrap_line(l, width.saturating_sub(2)) {
+            lines.push(Line::from(Span::styled(
+                format!(" {part:<w$} ", w = width.saturating_sub(2)),
+                field,
+            )));
+        }
     }
-    if let Some(e) = &input.error {
-        lines.push(Line::default());
-        lines.push(Line::from(Span::styled(
-            e.clone(),
-            Style::default().fg(Color::Red),
-        )));
-    }
-    // keep the end of long input visible
-    let visible = inner.height as usize;
+    let error_rows = usize::from(input.error.is_some()) * 2;
+    let visible = (body.height as usize).saturating_sub(error_rows);
     let skip = lines.len().saturating_sub(visible);
-    frame.render_widget(
-        Paragraph::new(lines.split_off(skip)).wrap(Wrap { trim: false }),
-        inner,
-    );
+    let mut shown: Vec<Line> = lines.split_off(skip);
+    if let Some(e) = &input.error {
+        shown.push(Line::default());
+        shown.push(error_line(e, width));
+    }
+    frame.render_widget(Paragraph::new(shown).style(dlg_text()), body);
+    let mut keys = vec![("Enter", "submit")];
+    if input.multiline {
+        keys.push(("Ctrl+O", "new line"));
+    }
+    keys.push(("Esc", "cancel"));
+    frame.render_widget(Paragraph::new(dialog_hints(&keys, hints.width)), hints);
 }
 
 fn draw_select(frame: &mut Frame, s: &crate::tui::app::SelectState, area: Rect) {
-    let rect = centered(area, 72, (s.items.len() as u16 + 9).min(area.height));
-    let inner = overlay(frame, rect, "CREATE NEW TASK");
+    let rect = theme::dialog_rect(area, 76, s.items.len() as u16 + 11);
+    let inner = overlay(frame, rect, "Create new task");
+    let (body, hints) = body_and_hints(inner);
     let selected_count = s.items.iter().filter(|i| i.checked).count();
-    let mut lines = vec![
+    let head = vec![
         Line::from(vec![
-            Span::raw("Task name: "),
-            Span::styled(s.task.clone(), bold()),
+            Span::styled("Task name  ", dlg_muted()),
+            Span::styled(s.task.clone(), theme::on_dialog(theme::accent())),
         ]),
         Line::default(),
-        Line::from(Span::styled("SELECT PROJECTS", bold())),
+        Line::from(Span::styled("SELECT PROJECTS", dlg_strong())),
     ];
-    for (i, item) in s.items.iter().enumerate() {
-        let mark = if item.checked { "[✓]" } else { "[ ]" };
-        let branch = match &item.prefix {
-            Some(p) => format!("→ {p}-{}", s.number),
-            None => "→ (no prefix configured)".to_string(),
-        };
-        let style = if i == s.cursor {
-            selected()
-        } else {
-            Style::default()
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{mark} {:<26}", truncate_chars(&item.name, 26)),
-                style,
-            ),
-            Span::styled(format!(" {branch}"), dim()),
-        ]));
-    }
-    lines.push(Line::default());
-    lines.push(Line::from(format!(
-        "Selected: {selected_count} project{}",
-        if selected_count == 1 { "" } else { "s" }
-    )));
-    lines.push(Line::from(Span::styled(
-        "[Space] toggle  [A] all  [Enter] Create  [Esc] Cancel",
-        dim(),
-    )));
+    let error_rows = if s.error.is_some() { 2 } else { 0 };
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(head.len() as u16),
+            Constraint::Min(1),
+            Constraint::Length(1 + error_rows),
+        ])
+        .split(body);
+    frame.render_widget(Paragraph::new(head).style(dlg_text()), parts[0]);
+    let name_w = (parts[1].width as usize / 2).clamp(10, 28);
+    let items: Vec<ListItem> = s
+        .items
+        .iter()
+        .map(|item| {
+            let mark = if item.checked { "[✓]" } else { "[ ]" };
+            let branch = match &item.prefix {
+                Some(p) => format!("→ {p}-{}", s.number),
+                None => "→ (no prefix configured)".to_string(),
+            };
+            let mark_style = if item.checked {
+                theme::on_dialog(theme::ok())
+            } else {
+                dlg_muted()
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{mark} "), mark_style),
+                Span::styled(
+                    format!("{:<name_w$}", truncate_chars(&item.name, name_w)),
+                    dlg_text(),
+                ),
+                Span::styled(format!(" {branch}"), dlg_muted()),
+            ]))
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(s.cursor.min(s.items.len().saturating_sub(1))));
+    frame.render_stateful_widget(
+        List::new(items)
+            .style(dlg_text())
+            .highlight_style(selected()),
+        parts[1],
+        &mut state,
+    );
+    let mut foot = vec![Line::from(Span::styled(
+        format!(
+            "Selected: {selected_count} project{}",
+            if selected_count == 1 { "" } else { "s" }
+        ),
+        dlg_muted(),
+    ))];
     if let Some(e) = &s.error {
-        lines.push(Line::from(Span::styled(
-            e.clone(),
-            Style::default().fg(Color::Red),
-        )));
+        foot.push(Line::default());
+        foot.push(error_line(e, parts[2].width as usize));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(foot).style(dlg_text()), parts[2]);
+    frame.render_widget(
+        Paragraph::new(dialog_hints(
+            &[
+                ("Space", "toggle"),
+                ("A", "all"),
+                ("Enter", "create"),
+                ("Esc", "cancel"),
+            ],
+            hints.width,
+        )),
+        hints,
+    );
 }
 
 fn draw_confirm(frame: &mut Frame, c: &crate::tui::app::ConfirmState, area: Rect) {
-    let rect = centered(
-        area,
-        area.width.saturating_sub(8).clamp(40, 100),
-        (c.lines.len() as u16 + 6).min(area.height),
-    );
+    let width = area.width.saturating_sub(8).clamp(36, 100);
+    // wrapped height: each line may take more than one row
+    let rows: usize = c
+        .lines
+        .iter()
+        .map(|l| theme::wrap_line(l, width.saturating_sub(4) as usize).len())
+        .sum();
+    let rect = theme::dialog_rect(area, width, rows as u16 + 5);
     let inner = overlay(frame, rect, &c.title);
-    let mut lines: Vec<Line> = c.lines.iter().map(|l| Line::from(l.clone())).collect();
-    lines.push(Line::default());
-    lines.push(Line::from(Span::styled(
-        "[Enter / Y] Continue    [Esc / N] Cancel",
-        bold(),
-    )));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    let (body, hints) = body_and_hints(inner);
+    let lines: Vec<Line> = c.lines.iter().map(|l| Line::from(l.clone())).collect();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(dlg_text())
+            .wrap(Wrap { trim: false }),
+        body,
+    );
+    frame.render_widget(
+        Paragraph::new(dialog_hints(
+            &[("Enter", "continue"), ("Y", "yes"), ("Esc", "cancel")],
+            hints.width,
+        )),
+        hints,
+    );
 }
 
+/// First launch and `P`: where the main repositories and the task folders live, and the update
+/// settings. The focused field is the highlighted one.
 fn draw_paths(frame: &mut Frame, f: &crate::tui::app::PathsForm, area: Rect) {
-    let rect = centered(area, area.width.saturating_sub(8).clamp(40, 100), 14);
     let title = if f.first_run {
-        "Welcome — choose your directories (Enter accepts the defaults)"
+        "Welcome to WORK"
     } else {
-        "Directories and update settings"
+        "Directories and settings"
     };
+    let width = area.width.saturating_sub(6).clamp(40, 96);
+    let rect = theme::dialog_rect(area, width, 22);
     let inner = overlay(frame, rect, title);
-    let field = |i: usize, label: &str, value: String| {
-        let style = if f.field == i {
-            selected()
-        } else {
+    let (body, hints) = body_and_hints(inner);
+    let w = body.width as usize;
+    // Descriptions only when the dialog is tall enough; the fields themselves always fit.
+    let roomy = body.height >= 17;
+    let field_style = |focused: bool| {
+        if focused {
             Style::default()
+                .fg(theme::FG)
+                .bg(theme::SELECT_BG)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::FG).bg(theme::PANEL)
+        }
+    };
+    let mut lines: Vec<Line> = Vec::new();
+    if f.first_run {
+        lines.push(Line::from(Span::styled(
+            "Two folders are needed. Press Enter to accept the defaults.",
+            dlg_text(),
+        )));
+        lines.push(Line::default());
+    }
+    let text_field =
+        |lines: &mut Vec<Line<'static>>, i: usize, label: &str, desc: &str, value: &str| {
+            let focused = f.field == i;
+            let shown = format!("{value}{}", if focused { "▏" } else { "" });
+            let marker = if focused { "▌" } else { " " };
+            lines.push(Line::from(vec![
+                Span::styled(format!("{marker} "), theme::on_dialog(theme::accent())),
+                Span::styled(
+                    label.to_string(),
+                    if focused {
+                        theme::on_dialog(theme::accent())
+                    } else {
+                        dlg_strong()
+                    },
+                ),
+            ]));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "  {:<w$}",
+                    tail_chars(&shown, w.saturating_sub(4)),
+                    w = w.saturating_sub(2)
+                ),
+                field_style(focused),
+            )));
+            if roomy {
+                lines.push(Line::from(Span::styled(format!("  {desc}"), dlg_muted())));
+                lines.push(Line::default());
+            }
+        };
+    text_field(
+        &mut lines,
+        0,
+        "Main repositories",
+        "The permanent copy of each project; kept up to date, never edited.",
+        &f.main_dir,
+    );
+    text_field(
+        &mut lines,
+        1,
+        "Working directories",
+        "Task folders are created here, as Git worktrees of the main repositories.",
+        &f.working_dir,
+    );
+    let toggle = |i: usize, label: &str, on: bool, on_text: &str| {
+        let focused = f.field == i;
+        let marker = if focused { "▌" } else { " " };
+        let (mark, style) = if on {
+            ("[✓]", theme::on_dialog(theme::ok()))
+        } else {
+            ("[ ]", dlg_muted())
         };
         Line::from(vec![
-            Span::styled(format!("{label:<22}"), bold()),
-            Span::styled(format!(" {value} "), style),
+            Span::styled(format!("{marker} "), theme::on_dialog(theme::accent())),
+            Span::styled(
+                format!("{label:<20}"),
+                if focused {
+                    theme::on_dialog(theme::accent())
+                } else {
+                    dlg_strong()
+                },
+            ),
+            Span::styled(
+                format!("{mark} {}", if on { on_text } else { "off" }),
+                style,
+            ),
         ])
     };
-    let mut lines = vec![
-        field(
-            0,
-            "Main repositories",
-            format!("{}{}", f.main_dir, if f.field == 0 { "▏" } else { "" }),
-        ),
-        field(
-            1,
-            "Working directories",
-            format!("{}{}", f.working_dir, if f.field == 1 { "▏" } else { "" }),
-        ),
-        field(
-            2,
-            "Update on startup",
-            if f.auto_update {
-                "[✓] on".to_string()
-            } else {
-                "[ ] off".to_string()
-            },
-        ),
-        field(
-            3,
-            "Offline mode",
-            if f.offline {
-                "[✓] on (no network)".to_string()
-            } else {
-                "[ ] off".to_string()
-            },
-        ),
-        Line::default(),
-        Line::from(Span::styled(
-            "Main repositories hold the permanent copy of each project; task folders are",
-            dim(),
-        )),
-        Line::from(Span::styled(
-            "created in the working directory as Git worktrees of them.",
-            dim(),
-        )),
-        Line::default(),
-        Line::from(Span::styled(
-            "↑/↓ field · type to edit · Space toggles · Enter saves · Esc cancels",
-            dim(),
-        )),
-    ];
+    lines.push(toggle(2, "Update on startup", f.auto_update, "on"));
+    lines.push(toggle(3, "Offline mode", f.offline, "on (no network)"));
+    let error_rows = if f.error.is_some() { 2 } else { 0 };
+    let visible = (body.height as usize).saturating_sub(error_rows);
+    lines.truncate(visible);
     if let Some(e) = &f.error {
-        lines.push(Line::from(Span::styled(
-            e.clone(),
-            Style::default().fg(Color::Red),
-        )));
+        while lines.len() + 2 > body.height as usize && !lines.is_empty() {
+            lines.pop();
+        }
+        lines.push(Line::default());
+        lines.push(error_line(e, w));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines).style(dlg_text()), body);
+    frame.render_widget(
+        Paragraph::new(dialog_hints(
+            &[
+                ("↑↓", "field"),
+                ("Type", "edit"),
+                ("Space", "toggle"),
+                ("Enter", "save"),
+                ("Esc", "cancel"),
+            ],
+            hints.width,
+        )),
+        hints,
+    );
 }
 
 // ───────────────────────────── full screens ─────────────────────────────
@@ -1100,7 +1295,7 @@ mod tests {
             lines: vec!["Claude will prepare".into()],
             action: ConfirmAction::Job(JobSpec::Setup),
         });
-        assert!(draw(&a, 100, 30).contains("Continue"));
+        assert!(draw(&a, 100, 30).contains("continue"));
         a.screen = Screen::Paths(PathsForm {
             main_dir: "/a".into(),
             working_dir: "/b".into(),
@@ -1110,7 +1305,7 @@ mod tests {
             first_run: true,
             error: None,
         });
-        assert!(draw(&a, 100, 30).contains("choose your directories"));
+        assert!(draw(&a, 100, 30).contains("Welcome to WORK"));
         a.screen = Screen::Help;
         assert!(draw(&a, 100, 40).contains("SHORTCUTS"));
         a.screen = Screen::Picker { cursor: 0 };
