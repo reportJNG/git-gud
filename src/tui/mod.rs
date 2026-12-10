@@ -25,7 +25,7 @@ pub mod tree;
 pub mod view;
 
 use std::io::{self, BufRead, Stdout, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Once;
 use std::time::Duration;
@@ -404,7 +404,7 @@ fn execute_effect(
             }
         }
         Effect::OpenWorkspaceRepo { workspace_id, path } => {
-            let _ = store::touch_opened(&ctx.db.conn(), workspace_id);
+            let _ = store::touch_opened(ctx.db.conn(), workspace_id);
             if path.is_dir() {
                 app.open_dir = Some(path.clone());
                 app.mode = Mode::Files;

@@ -589,6 +589,8 @@ fn spawn_reader<R: Read + Send + 'static>(
 
 /// Start `exe args` in `cwd`, send `prompt` on stdin, stream the events and wait. `cancel` kills
 /// the process; `timeout` (if any) does too and counts as a failure, not an interruption.
+// One process run takes exactly these eight inputs; a parameter struct would only rename them.
+#[allow(clippy::too_many_arguments)]
 fn exec(
     exe: &Path,
     args: &[OsString],
@@ -986,7 +988,7 @@ pub fn run(
     let finished_at = clock::now_string();
     let effort = claude
         .supports("--effort")
-        .then(|| cfg.claude.effort.as_str());
+        .then_some(cfg.claude.effort.as_str());
     let report = history::render(&ReportData {
         task_id,
         file_id: &reserved.file_id,

@@ -64,11 +64,8 @@ pub struct Prepared {
 pub fn ensure_dirs(repo: &Path) -> Result<Prepared> {
     let history = history_dir(repo);
     fs::create_dir_all(&history).map_err(io_err(format!("creating {}", history.display())))?;
-    let excluded_now = match exclude_work_dir(repo) {
-        Ok(added) => added,
-        // Not a Git repository, or Git is unavailable: nothing to exclude from.
-        Err(_) => false,
-    };
+    // Not a Git repository, or Git is unavailable: nothing to exclude from.
+    let excluded_now = exclude_work_dir(repo).unwrap_or_default();
     Ok(Prepared { excluded_now })
 }
 

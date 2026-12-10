@@ -423,9 +423,10 @@ pub fn suspicious_paths(paths: &[String]) -> Vec<(String, &'static str)> {
         ]
         .iter()
         .any(|d| in_dir(d))
+            || name.ends_with(".log")
+            || name == ".ds_store"
+            || name == "thumbs.db"
         {
-            Some("looks generated")
-        } else if name.ends_with(".log") || name == ".ds_store" || name == "thumbs.db" {
             Some("looks generated")
         } else {
             None

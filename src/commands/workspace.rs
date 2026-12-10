@@ -290,7 +290,6 @@ pub fn finalize_destinations(
                     )),
                     Err(problem) => ui::warn(&problem),
                 }
-                ask = true;
             }
             let label = format!(
                 "Folder name for {} @ {}",
