@@ -1,35 +1,38 @@
-//! Name: Run Agy Prompt.
+//! Name: Run Claude Prompt.
 //!
-//! Description: Run one custom task through Agy and capture/copy its response.
+//! Description: Run one custom task through Claude Code in a repository and keep a complete record.
 //! Responsibility: Implement only the `work agent` workflow.
 //!
-//! This module only collects the task and calls the shared runner (`services::agy_runner`). It never
-//! starts Agy, opens a terminal, touches sessions or the clipboard itself. The task is passed on
-//! byte-for-byte; the runner prepends the global pre-prompt.
+//! This module only collects the task and calls the shared runner (`services::claude_runner`). It
+//! never starts Claude, writes reports or touches the database itself. The task is passed on
+//! byte-for-byte; the runner prepends the global preamble.
 //!
-//! Flow: locate Agy (fails early, before the user types anything) → resolve the working directory
-//! → read the task → (interactive entry only) confirm → `agy_runner::run(` with `Origin::Agent`
-//! and no post-check → report. With the default terminal mode a separate window is launched and
-//! this command returns immediately with exit code 0; with `--terminal current` it waits and
-//! returns the runner's exit code (0 completed, 4 incomplete, 1 failed, 130 interrupted).
+//! Flow: resolve the repository (`--cwd`, else the Git root of the current directory, else the
+//! current directory) → read the task → (interactive entry only) confirm → `claude_runner::run(` →
+//! report. The complete output is saved in `<repo>/.work/history/` and the task in the database;
+//! the command prints the bilingual result and the report path. Exit code: 0 completed, 4
+//! incomplete (actions were refused), 1 failed, 130 interrupted (Ctrl+C kills Claude and keeps the
+//! output so far).
 //!
 //! Task sources, first match wins: `--prompt`, `--prompt-file` (UTF-8 only), piped standard input
-//! (when stdin is not a terminal), interactive multi-line entry. Covered by the unit tests below and
-//! `tests/runner.rs`. Design: `docs/plan/06-agent.md`.
+//! (when stdin is not a terminal), interactive multi-line entry. [`execute`] is the part the TUI
+//! calls. Covered by the unit tests below and `tests/claude.rs`. Design: `docs/plan/06-agent.md`.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use crate::cli::AgentArgs;
 use crate::config::Config;
 use crate::errors::{io_err, Result, WorkError};
 use crate::paths;
-use crate::services::agy_runner::{self, RunHandle, RunRequest};
+use crate::services::claude_runner::{self, Progress, RepoRef, RunReport, RunRequest, TaskKind};
+use crate::services::db::Db;
 use crate::services::git;
-use crate::services::sessions::{Origin, SessionState};
 use crate::ui::{self, Prompter, StdinPrompter};
 
-/// Where the task text came from. Only [`PromptSource::Interactive`] asks "Send this to Agy?";
+/// Where the task text came from. Only [`PromptSource::Interactive`] asks "Send this to Claude?";
 /// the other sources were already an explicit choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptSource {
@@ -53,8 +56,7 @@ pub fn main(args: AgentArgs, cfg: &Config) -> Result<u8> {
 }
 
 /// The `agent` workflow with injectable prompter, "is stdin a terminal" flag and stdin reader.
-/// Returns the exit code described in the module docs. The terminal mode defaults to
-/// `cfg.agy.terminal_mode`; the response is copied only if both the config and `--no-copy` allow it.
+/// Returns the exit code described in the module docs.
 pub fn run(
     args: &AgentArgs,
     cfg: &Config,
@@ -65,9 +67,10 @@ pub fn run(
 ) -> Result<u8> {
     ui::heading("agent");
 
-    // Agy must exist before the user types anything. It is only located, never executed.
-    let agy = agy_runner::locate(cfg)?;
-    ui::info(&format!("Agy: {}", agy.display()));
+    // Claude must exist before the user types anything. It is only located and probed.
+    let claude = claude_runner::detect(cfg)?;
+    ui::info(&format!("Claude: {} ({})", claude.exe.display(), claude.version));
+    ui::info(&format!("Model:  {} (effort {})", cfg.claude.model, cfg.claude.effort));
 
     let work_dir = resolve_work_dir(args.cwd.as_deref(), cwd)?;
     ui::info(&format!("Working directory: {}", work_dir.display()));
@@ -76,47 +79,44 @@ pub fn run(
     let (task, source) = read_task(args, prompter, stdin_tty, stdin)?;
     ui::blank();
     ui::info(&format!("Task: {}", preview(&task)));
-    if source == PromptSource::Interactive && !prompter.confirm("Send this to Agy?", true)? {
+    if source == PromptSource::Interactive && !prompter.confirm("Send this to Claude?", true)? {
         return Err(WorkError::Cancelled);
     }
 
-    let mode = args.terminal.unwrap_or(cfg.agy.terminal_mode);
-    let copy = cfg.agy.copy_output && !args.no_copy;
-    let handle = agy_runner::run(
-        RunRequest {
-            task,
-            cwd: work_dir,
-            title: "WORK agent".to_string(),
-            origin: Origin::Agent,
-            copy_output: copy,
-            terminal_mode: mode,
-            post_check: None,
-        },
-        cfg,
-        prompter,
-    )?;
-
-    match handle {
-        RunHandle::Launched { session_id, dir } => {
-            ui::ok(&format!("Agy started in a new window (session {session_id})"));
-            if copy {
-                ui::info("When Agy finishes, WORK tries to copy the response to your clipboard and tells you in that window whether it worked.");
-            }
-            ui::info(&format!("Session folder: {}", dir.display()));
-            Ok(0)
-        }
-        RunHandle::Finished {
-            state, exit_code, dir, ..
-        } => {
-            if state != SessionState::Completed {
-                ui::info(&format!("Session folder: {}", dir.display()));
-            }
-            Ok(exit_code)
-        }
-    }
+    let db = Db::open()?;
+    let repo = claude_runner::repo_ref(&db, &work_dir)?;
+    claude_runner::reset_ctrl_c();
+    ui::info("Running Claude. Press Ctrl+C to interrupt (the output so far is kept).");
+    ui::blank();
+    let report = execute(task, repo, cfg, &db, claude_runner::ctrl_c_flag(), &mut ui::print_progress)?;
+    ui::print_run(&report);
+    Ok(report.exit_code)
 }
 
-/// Where Agy works: `--cwd` if given, else the repository root, else the current directory.
+/// Run `task` in `repo` through the shared runner. The TUI and `run` both call this.
+pub fn execute(
+    task: String,
+    repo: RepoRef,
+    cfg: &Config,
+    db: &Db,
+    cancel: Arc<AtomicBool>,
+    on: &mut dyn FnMut(Progress),
+) -> Result<RunReport> {
+    claude_runner::run(
+        RunRequest {
+            repo,
+            kind: TaskKind::Agent,
+            task,
+            verify: None,
+            cancel,
+        },
+        cfg,
+        db,
+        on,
+    )
+}
+
+/// Where Claude works: `--cwd` if given, else the repository root, else the current directory.
 pub fn resolve_work_dir(flag: Option<&Path>, cwd: &Path) -> Result<PathBuf> {
     if let Some(dir) = flag {
         let absolute = paths::absolute_normalized(&paths::expand_tilde(&dir.to_string_lossy()), cwd);
@@ -145,14 +145,7 @@ pub fn read_task(
     let (task, source) = if let Some(text) = &args.prompt {
         (text.clone(), PromptSource::Flag)
     } else if let Some(file) = &args.prompt_file {
-        let bytes = std::fs::read(file).map_err(io_err(format!("reading {}", file.display())))?;
-        let text = String::from_utf8(bytes).map_err(|_| {
-            WorkError::Invalid(format!(
-                "{} is not valid UTF-8 text; WORK will not alter the task to make it fit",
-                file.display()
-            ))
-        })?;
-        (text, PromptSource::File)
+        (claude_runner::read_text_file(file)?, PromptSource::File)
     } else if !stdin_tty {
         let mut bytes = Vec::new();
         stdin
@@ -163,7 +156,7 @@ pub fn read_task(
         })?;
         (text, PromptSource::Pipe)
     } else {
-        let text = prompter.multiline("Enter your task for Agy.")?;
+        let text = prompter.multiline("Enter your task for Claude.")?;
         (text, PromptSource::Interactive)
     };
     if task.trim().is_empty() {
@@ -193,8 +186,6 @@ mod tests {
         AgentArgs {
             prompt: None,
             prompt_file: None,
-            terminal: None,
-            no_copy: false,
             cwd: None,
         }
     }
@@ -232,7 +223,8 @@ mod tests {
 
     #[test]
     fn piped_stdin_is_used_when_there_is_no_flag_and_no_terminal() {
-        let (task, source) = read_task(&args(), &mut no_prompts(), false, &mut Cursor::new("diff --git a b\n")).unwrap();
+        let (task, source) =
+            read_task(&args(), &mut no_prompts(), false, &mut Cursor::new("diff --git a b\n")).unwrap();
         assert_eq!(task, "diff --git a b\n");
         assert_eq!(source, PromptSource::Pipe);
     }
@@ -270,7 +262,6 @@ mod tests {
 
         assert_eq!(resolve_work_dir(Some(Path::new("sub")), tmp.path()).unwrap(), sub);
         assert!(resolve_work_dir(Some(Path::new("missing")), tmp.path()).is_err());
-        // not a repository → the current directory itself
         assert_eq!(resolve_work_dir(None, tmp.path()).unwrap(), tmp.path());
     }
 }

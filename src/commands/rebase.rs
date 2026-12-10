@@ -1,15 +1,15 @@
 //! Name: Rebase and Update PR.
 //!
-//! Description: Run the built-in Agy rebase workflow for the current feature branch and its existing
-//! pull request.
+//! Description: Run the built-in Claude rebase workflow for the current feature branch and its
+//! existing pull request.
 //! Responsibility: Implement only the `work rebase` workflow.
 //!
-//! This is not a second Agy integration: it builds one task and hands it to the shared runner
-//! (`services::agy_runner`), exactly like `work agent`. WORK itself never writes to GitHub; the only
-//! GitHub access is the read-only `gh pr view` in `services::github`.
+//! This is not a second Claude integration: it builds one task and hands it to the shared runner
+//! (`services::claude_runner`), exactly like `work agent`. WORK itself never writes to GitHub; the
+//! only GitHub access is the read-only `gh pr view` in `services::github`.
 //!
 //! Flow (`run`):
-//! 1. locate Agy, then `inspect` the repository read-only: feature branch (not detached), has
+//! 1. probe Claude, then `inspect` the repository read-only: feature branch (not detached), has
 //!    commits, no merge/rebase in progress, no tracked/staged/unmerged changes, an upstream remote
 //!    branch that is not local-only;
 //! 2. `git fetch` the push remote, then resolve the base (`resolve_base`): `--base` or the open
@@ -18,14 +18,15 @@
 //! 3. refuse a base branch, a missing base/upstream ref, and a branch that is behind or diverged
 //!    from its remote branch (the pinned push would drop the remote's newer commits); stop with
 //!    exit 0 if the branch already contains the base;
-//! 4. show the facts, ask "Launch Agy?" (`--yes` skips it only when the base was confirmed);
+//! 4. show the facts, ask "Launch Claude?" (`--yes` skips it only when the base was confirmed);
 //! 5. fill `prompts/rebase.md` with the verified facts (`build_task`) and call
-//!    `agy_runner::run(` with a `RebaseExpect` post-check.
+//!    `claude_runner::run(` with a verifier built from a `RebaseExpect`.
 //!
-//! Agy does the rebase and pushes with `--force-with-lease` pinned to the upstream commit seen in
-//! step 3. After Agy exits, the worker re-checks the real Git state (right branch, no rebase in
-//! progress, clean tree, on top of the base, pushed); if Git disagrees with Agy the run is
-//! reported as failed. WORK itself never rewrites history or pushes in this module.
+//! Claude does the rebase and pushes with `--force-with-lease` pinned to the upstream commit seen in
+//! step 3 (the runner's tool allow-list permits no other push). After Claude exits, the verifier
+//! re-checks the real Git state (right branch, no rebase in progress, clean tree, on top of the
+//! base, pushed); if Git disagrees with Claude the run is reported as failed. WORK itself never
+//! rewrites history or pushes in this module.
 //!
 //! Covered by the unit tests below and `tests/rebase.rs`. Design: `docs/plan/08-rebase.md`.
 
@@ -34,17 +35,17 @@ use std::path::{Path, PathBuf};
 use crate::cli::RebaseArgs;
 use crate::config::Config;
 use crate::errors::{io_err, Result, WorkError};
-use crate::services::agy_runner::{self, RunHandle, RunRequest};
+use crate::services::claude_runner::{self, fill_template, RepoRef, RunRequest, TaskKind, Verification};
+use crate::services::db::Db;
 use crate::services::git::{self, RebaseExpect};
 use crate::services::github::{self, PrLookup, PullRequest};
-use crate::services::sessions::{Origin, SessionState};
 use crate::ui::{self, Prompter, StdinPrompter};
 
 /// The task template (`src/prompts/rebase.md`) with `{{NAME}}` placeholders. The runner prepends
-/// the global pre-prompt.
+/// the global preamble.
 pub const REBASE_TEMPLATE: &str = include_str!("../prompts/rebase.md");
 
-/// Facts WORK verified before asking Agy to rebase; each one fills a `{{PLACEHOLDER}}` of the
+/// Facts WORK verified before asking Claude to rebase; each one fills a `{{PLACEHOLDER}}` of the
 /// task template in `build_task`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebaseFacts {
@@ -68,34 +69,7 @@ pub struct RebaseFacts {
     pub pr_url: Option<String>,
 }
 
-/// Replace every `{{NAME}}` with its value in one pass. Values are copied to the output and never
-/// scanned again, so a value that itself contains `{{X}}` cannot inject another placeholder. An
-/// unknown placeholder or an unclosed `{{` is an error.
-pub fn fill_template(template: &str, values: &[(&str, &str)]) -> Result<String> {
-    let mut out = String::with_capacity(template.len() + 256);
-    let mut rest = template;
-    while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        let end = after.find("}}").ok_or_else(|| {
-            WorkError::Failed("the rebase template has an unclosed {{ placeholder".to_string())
-        })?;
-        let key = &after[..end];
-        let value = values
-            .iter()
-            .find(|(name, _)| *name == key)
-            .map(|(_, v)| *v)
-            .ok_or_else(|| {
-                WorkError::Failed(format!("the rebase template uses an unknown placeholder {{{{{key}}}}}"))
-            })?;
-        out.push_str(value);
-        rest = &after[end + 2..];
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-/// The rebase task for Agy, filled with the real repository facts. Without a pull request the
+/// The rebase task for Claude, filled with the real repository facts. Without a pull request the
 /// task says so explicitly instead of inventing one.
 pub fn build_task(facts: &RebaseFacts) -> Result<String> {
     let pr = facts.pr_url.clone().unwrap_or_else(|| {
@@ -122,7 +96,7 @@ pub fn build_task(facts: &RebaseFacts) -> Result<String> {
 /// What the read-only preflight found out about the repository.
 #[derive(Debug, Clone)]
 pub struct Preflight {
-    /// Repository root; Agy runs here.
+    /// Repository root; Claude runs here.
     pub root: PathBuf,
     /// Current branch.
     pub branch: String,
@@ -132,11 +106,11 @@ pub struct Preflight {
     pub push_remote: String,
     /// Branch name on `push_remote` (the `branch.<name>.merge` ref without `refs/heads/`).
     pub upstream_branch: String,
-    /// Untracked paths; allowed, but shown because Agy may see them.
+    /// Untracked paths; allowed, but shown because Claude may see them.
     pub untracked: Vec<String>,
 }
 
-/// Everything that must be true before Agy is allowed near the repository. Read-only: a branch
+/// Everything that must be true before Claude is allowed near the repository. Read-only: a branch
 /// (not detached), at least one commit, no operation in progress, no tracked, staged or unmerged
 /// changes, and a remote upstream. Every failure is a `Precondition` error (exit code 3) that
 /// says what to do; WORK never stashes or discards anything.
@@ -338,14 +312,14 @@ pub fn run(
     lookup: &dyn Fn(&Path) -> PrLookup,
 ) -> Result<u8> {
     ui::heading("rebase");
-    let agy = agy_runner::locate(cfg)?;
+    let claude = claude_runner::detect(cfg)?;
     let pre = inspect(cwd)?;
 
     ui::info(&format!("Repository:  {}", pre.root.display()));
     ui::info(&format!("Branch:      {}  (HEAD {})", pre.branch, git::short_sha(&pre.head)));
-    ui::info(&format!("Agy:         {}", agy.display()));
+    ui::info(&format!("Claude:      {} ({})", claude.exe.display(), claude.version));
     if !pre.untracked.is_empty() {
-        ui::warn(&format!("{} untracked file(s) are present; Agy may see them:", pre.untracked.len()));
+        ui::warn(&format!("{} untracked file(s) are present; Claude may see them:", pre.untracked.len()));
         for p in pre.untracked.iter().take(10) {
             ui::info(&format!("  {p}"));
         }
@@ -412,17 +386,17 @@ pub fn run(
         }
     }
     ui::blank();
-    ui::info("Agy will fetch, rebase the branch onto the base, resolve conflicts, and update the push target with");
-    ui::info("--force-with-lease pinned to the commit shown above. It is told not to run tests or builds and not");
-    ui::info("to post any pull-request comment or review. Agy uses YOUR Agy permissions: if git commands are not");
-    ui::info("allowed there, Agy will be refused and WORK will report the run as incomplete or failed.");
+    ui::info("Claude will fetch, rebase the branch onto the base, resolve conflicts, and update the push target with");
+    ui::info("--force-with-lease pinned to the commit shown above; WORK allows it no other push. It is told not");
+    ui::info("to post any pull-request comment or review. Afterwards WORK re-checks the real Git state and reports");
+    ui::info("a failure if it does not match. The complete output is saved in .work/history/ of this repository.");
     ui::blank();
 
     let must_ask = !base.confirmed;
     if must_ask {
         ui::warn("The base branch was not confirmed by a pull request; please check it above.");
     }
-    if !(args.yes && !must_ask) && !prompter.confirm("Launch Agy?", false)? {
+    if !(args.yes && !must_ask) && !prompter.confirm("Launch Claude?", false)? {
         return Err(WorkError::Cancelled);
     }
 
@@ -438,44 +412,68 @@ pub fn run(
         pr_url: base.pr.as_ref().map(|p| p.url.clone()),
     };
     let task = build_task(&facts)?;
-    let mode = args.terminal.unwrap_or(cfg.agy.terminal_mode);
-    let copy = cfg.agy.copy_output && !args.no_copy;
-    let handle = agy_runner::run(
+    let expect = RebaseExpect {
+        branch: pre.branch,
+        push_remote: pre.push_remote,
+        upstream_branch: pre.upstream_branch,
+        base_remote: base.remote,
+        base_branch: base.branch,
+        head_before: pre.head,
+    };
+    let db = Db::open()?;
+    let repo = claude_runner::repo_ref(&db, &pre.root)?;
+    claude_runner::reset_ctrl_c();
+    ui::info("Running Claude. Press Ctrl+C to interrupt (the output so far is kept).");
+    ui::blank();
+    let report = execute(
+        task,
+        repo,
+        cfg,
+        &db,
+        claude_runner::ctrl_c_flag(),
+        expect,
+        &mut ui::print_progress,
+    )?;
+    ui::print_run(&report);
+    Ok(report.exit_code)
+}
+
+/// Run the rebase task through the shared runner with the read-only Git verification attached.
+pub fn execute(
+    task: String,
+    repo: RepoRef,
+    cfg: &Config,
+    db: &Db,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    expect: RebaseExpect,
+    on: &mut dyn FnMut(claude_runner::Progress),
+) -> Result<claude_runner::RunReport> {
+    claude_runner::run(
         RunRequest {
+            repo,
+            kind: TaskKind::Rebase,
             task,
-            cwd: pre.root.clone(),
-            title: "WORK rebase".to_string(),
-            origin: Origin::Rebase,
-            copy_output: copy,
-            terminal_mode: mode,
-            post_check: Some(RebaseExpect {
-                branch: pre.branch,
-                push_remote: pre.push_remote,
-                upstream_branch: pre.upstream_branch,
-                base_remote: base.remote,
-                base_branch: base.branch,
-                head_before: pre.head,
-            }),
+            verify: Some(Box::new(move |root: &Path| verify_rebase(root, &expect))),
+            cancel,
         },
         cfg,
-        prompter,
-    )?;
+        db,
+        on,
+    )
+}
 
-    match handle {
-        RunHandle::Launched { session_id, dir } => {
-            ui::ok(&format!("Agy started in a new window (session {session_id})"));
-            ui::info("When it finishes, the window shows a read-only check of the real Git state.");
-            ui::info(&format!("Session folder: {}", dir.display()));
-            Ok(0)
-        }
-        RunHandle::Finished {
-            state, exit_code, dir, ..
-        } => {
-            if state != SessionState::Completed {
-                ui::info(&format!("Session folder: {}", dir.display()));
-            }
-            Ok(exit_code)
-        }
+/// The read-only check of the real repository after Claude exited: what it looks like and
+/// everything that contradicts "rebased and pushed".
+pub fn verify_rebase(root: &Path, expect: &RebaseExpect) -> Verification {
+    match git::rebase_report(root, expect) {
+        Ok(report) => Verification {
+            lines: git::report_lines(expect, &report),
+            problems: git::evaluate_report(expect, &report),
+        },
+        Err(e) => Verification {
+            lines: Vec::new(),
+            problems: vec![format!("could not inspect the repository: {e}")],
+        },
     }
 }
 
