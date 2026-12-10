@@ -16,7 +16,7 @@
 //! | 130 | Cancelled or interrupted | `Cancelled` |
 //!
 //! `main.rs` prints the error once and exits with this code. Commands that finish normally return
-//! their own `Ok(code)` (for example the runner's exit code for an incomplete Agy run).
+//! their own `Ok(code)` (for example the runner's exit code for an incomplete Claude run).
 
 use std::io;
 
@@ -38,7 +38,7 @@ pub enum WorkError {
     /// The repository has no remote to push to or fetch from (exit 3).
     #[error("no Git remote is configured; add one with `git remote add origin <url>`")]
     NoRemote,
-    /// A required external program (git, agy, a terminal, ...) is missing.
+    /// A required external program (git, claude, ...) is missing.
     #[error("{0}")]
     MissingTool(String),
     /// The user declined a prompt, closed standard input at a prompt, or interrupted (exit 130).

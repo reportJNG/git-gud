@@ -216,12 +216,10 @@ mod tests {
     }
 
     #[test]
-    fn agy_leftovers_are_gone() {
+    fn terminal_window_leftovers_are_gone() {
         assert!(Cli::try_parse_from(["work", "agent", "--terminal", "current"]).is_err());
         assert!(Cli::try_parse_from(["work", "rebase", "--no-copy"]).is_err());
         assert!(Cli::try_parse_from(["work", "__worker", "abc"]).is_err());
-        let help = Cli::command().render_help().to_string().to_lowercase();
-        assert!(!help.contains("agy") && !help.contains("antigravity"));
     }
 
     #[test]

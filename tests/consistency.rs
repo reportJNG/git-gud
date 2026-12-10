@@ -132,13 +132,16 @@ fn every_action_in_the_release_workflow_is_pinned_to_a_full_commit_sha() {
 }
 
 #[test]
-fn only_the_four_feature_modules_live_in_the_commands_directory() {
+fn only_the_five_feature_modules_live_in_the_commands_directory() {
     let mut names: Vec<String> = fs::read_dir(src_dir().join("commands"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["agent.rs", "mod.rs", "rebase.rs", "ship.rs", "workspace.rs"]);
+    assert_eq!(
+        names,
+        ["agent.rs", "mod.rs", "project_setup.rs", "rebase.rs", "ship.rs", "workspace.rs"]
+    );
 
     let declared = fs::read_to_string(src_dir().join("commands").join("mod.rs")).unwrap();
     let modules: Vec<&str> = declared
@@ -146,14 +149,25 @@ fn only_the_four_feature_modules_live_in_the_commands_directory() {
         .filter_map(|l| l.strip_prefix("pub mod "))
         .map(|l| l.trim_end_matches(';'))
         .collect();
-    assert_eq!(modules, ["agent", "rebase", "ship", "workspace"]);
+    assert_eq!(modules, ["agent", "project_setup", "rebase", "ship", "workspace"]);
+}
+
+/// The code lines of a source file: everything that is not a `//`, `///` or `//!` comment.
+fn code_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|l| !l.trim_start().starts_with("//"))
 }
 
 #[test]
-fn work_never_edits_agy_settings_or_writes_to_github() {
+fn work_never_touches_other_tools_settings_and_never_writes_to_github() {
+    // built from pieces so this test file never contains the words it forbids
+    let old_agent = ["a", "gy"].concat();
+    let old_vendor = ["antigrav", "ity"].concat();
     for (path, text) in all_source() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        for forbidden in [".gemini", "antigravity-cli", "settings.json"] {
+        let lower = text.to_lowercase();
+        assert!(!lower.contains(&old_agent), "{name} still mentions the removed agent integration");
+        assert!(!lower.contains(&old_vendor), "{name} still mentions the removed agent integration");
+        for forbidden in [".gemini", "settings.json", ".claude/", ".claude\\"] {
             assert!(!text.contains(forbidden), "{name} mentions {forbidden}");
         }
         // the one place that may start the GitHub CLI is the read-only PR lookup
@@ -165,17 +179,48 @@ fn work_never_edits_agy_settings_or_writes_to_github() {
 }
 
 #[test]
-fn agent_and_rebase_reach_agy_only_through_the_shared_runner() {
+fn the_three_claude_workflows_reach_claude_only_through_the_shared_runner() {
     for (path, text) in all_source() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let parent = path.parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
-        // only the runner builds the Agy command, and only the worker runs it
-        if name != "agy_runner.rs" && name != "worker.rs" {
-            assert!(!text.contains("agy_runner::command("), "{parent}/{name} builds an Agy command");
-        }
-        if name == "agent.rs" || name == "rebase.rs" {
-            assert!(text.contains("agy_runner::run("), "{name} must use the shared runner");
+        if name == "agent.rs" || name == "rebase.rs" || name == "project_setup.rs" {
+            assert!(text.contains("claude_runner::run("), "{name} must use the shared runner");
             assert!(!text.contains("std::process"), "{name} must not start processes itself");
         }
+        // only the runner knows the CLI's flags and builds its command line
+        if name != "claude_runner.rs" {
+            for flag in ["--output-format", "--permission-mode", "--allowedTools"] {
+                assert!(
+                    !code_lines(&text).any(|l| l.contains(flag)),
+                    "{parent}/{name} builds Claude arguments"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn no_fallback_model_and_no_permission_bypass_is_ever_passed_to_claude() {
+    for (path, text) in all_source() {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        for flag in ["--fallback-model", "--dangerously-skip-permissions", "bypassPermissions"] {
+            // comments may explain the rule; tests may assert its absence
+            let in_code = code_lines(&text).any(|l| l.contains(flag) && !l.contains("assert"));
+            assert!(!in_code, "{name} uses {flag}");
+        }
+    }
+}
+
+#[test]
+fn git_never_force_pushes_except_with_a_pinned_lease() {
+    let git_rs = fs::read_to_string(src_dir().join("services").join("git.rs")).unwrap();
+    for line in code_lines(&git_rs) {
+        if (line.contains("\"--force") || line.contains("\"-f\"")) && !line.contains("assert") {
+            assert!(line.contains("force-with-lease"), "force option in git.rs: {line}");
+        }
+    }
+    let ship = fs::read_to_string(src_dir().join("commands").join("ship.rs")).unwrap();
+    for forbidden in ["--force", "--no-verify", "reset --hard", "\"stash\""] {
+        assert!(!code_lines(&ship).any(|l| l.contains(forbidden)), "ship.rs uses {forbidden}");
     }
 }

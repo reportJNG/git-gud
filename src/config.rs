@@ -26,7 +26,7 @@
 //! ```
 //!
 //! The first release stored a JSON file in the platform config directory; [`import_legacy`] copies
-//! its `git` and `workspace` values once (the Agy-specific keys have no meaning any more).
+//! its `git` and `workspace` values once (the keys of the removed agent integration have no meaning any more).
 //!
 //! Callers: `main.rs` (`load` for each command), `setup.rs` (`load_for_setup`, `save`). Tests are
 //! at the bottom of this file.
@@ -357,7 +357,8 @@ mod tests {
     fn unknown_keys_are_rejected() {
         assert!(parse("agent_provider = \"other\"").is_err());
         assert!(parse("[claude]\nfallback_model = \"x\"").is_err());
-        assert!(parse("[agy]\nexecutable = \"x\"").is_err());
+        assert!(parse("[sessions]
+retain = 5").is_err());
     }
 
     #[test]
@@ -376,7 +377,7 @@ mod tests {
     #[test]
     fn claude_path_must_be_absolute_and_named_claude() {
         assert!(is_claude_file_name("CLAUDE.EXE"));
-        assert!(!is_claude_file_name("agy"));
+        assert!(!is_claude_file_name("codex"));
         let abs = if cfg!(windows) { "C:\\tools\\claude.exe" } else { "/usr/bin/claude" };
         let wrong = if cfg!(windows) { "C:\\tools\\codex.exe" } else { "/usr/bin/codex" };
         assert!(validate_claude_path(abs).is_ok());

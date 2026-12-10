@@ -1260,7 +1260,7 @@ mod change_tests {
 // ───────────────────────────── rebase expectations ─────────────────────────────
 
 /// What `work rebase` expects the repository to look like afterwards. Stored in the session request
-/// so the worker can verify the real Git state once Agy has exited.
+/// so the runner's verifier can check the real Git state once Claude has exited.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebaseExpect {
     /// The local branch that must still be checked out afterwards.
@@ -1273,7 +1273,7 @@ pub struct RebaseExpect {
     pub base_remote: String,
     /// Branch the work was rebased onto.
     pub base_branch: String,
-    /// Commit id of `HEAD` before Agy ran (the value the pinned lease is based on).
+    /// Commit id of `HEAD` before Claude ran (the value the pinned lease is based on).
     pub head_before: String,
 }
 
@@ -1348,7 +1348,7 @@ mod clone_tests {
 
 // ───────────────────────────── rebase post-run report ─────────────────────────────
 
-/// Read-only facts about the repository after `work rebase` ran. WORK trusts these, not what Agy said.
+/// Read-only facts about the repository after `work rebase` ran. WORK trusts these, not what Claude said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebaseReport {
     /// Current branch; `None` when `HEAD` is detached.
@@ -1367,7 +1367,7 @@ pub struct RebaseReport {
     pub fetch_note: Option<String>,
 }
 
-/// Inspect the repository after Agy exited. Only read-only commands, plus one best-effort
+/// Inspect the repository after Claude exited. Only read-only commands, plus one best-effort
 /// `git fetch` (never prompting for credentials) so the remote-tracking ref is current.
 pub fn rebase_report(root: &Path, expect: &RebaseExpect) -> Result<RebaseReport> {
     let repo = repo_info(root)?;
@@ -1412,7 +1412,7 @@ pub fn rebase_report(root: &Path, expect: &RebaseExpect) -> Result<RebaseReport>
 }
 
 /// Everything that contradicts "the rebase was done and pushed". Empty = the state supports it.
-/// Pure. The worker uses this to turn an Agy "success" into a failure when Git disagrees.
+/// Pure. The runner uses this to turn a Claude "success" into a failure when Git disagrees.
 pub fn evaluate_report(expect: &RebaseExpect, r: &RebaseReport) -> Vec<String> {
     let mut problems = Vec::new();
     match &r.branch {
