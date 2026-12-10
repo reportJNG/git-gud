@@ -1,35 +1,31 @@
 //! WORK's own configuration file.
 //!
-//! Responsibility: a small validated JSON config (see `docs/plan/03-cli-and-config.md`). WORK never
-//! reads or writes Agy's settings and never stores secrets. Writes are atomic; a malformed file is
-//! copied aside (never deleted) before `work setup` replaces it.
+//! Responsibility: a small validated TOML config (see `docs/plan/03-cli-and-config.md`). WORK never
+//! stores secrets here. Writes are atomic; a malformed file is copied aside (never deleted) before
+//! `work setup` replaces it.
 //!
-//! File location: see `paths::config_file` (`%APPDATA%\work-cli\config\config.json` on Windows,
-//! `~/.config/work-cli/config.json` on Linux, or under `WORK_HOME`). Schema, with defaults; every
-//! key is optional and unknown keys are rejected (`deny_unknown_fields`):
+//! File location: `~/.work/config.toml` (see `paths::config_file`; `WORK_HOME` relocates it).
+//! Schema, with defaults; every key is optional and unknown keys are rejected
+//! (`deny_unknown_fields`):
 //!
 //! ```text
-//! {
-//!   "version": 1,                      // number; only 1 is understood
-//!   "agy": {
-//!     "executable": null,              // string | null; absolute path to agy/agy.exe/agy.cmd/agy.bat,
-//!                                      //   null = look up `agy` on PATH
-//!     "terminal_mode": "new",          // "new" | "current" | "auto"
-//!     "terminal_executable": null,     // string | null; Linux terminal emulator override
-//!     "copy_output": true              // bool; copy Agy's response to the clipboard
-//!   },
-//!   "git": {
-//!     "default_remote": "origin",      // string; no whitespace, must not start with "-"
-//!     "base_branch": null              // string | null; same rules; used only if it exists in the repo
-//!   },
-//!   "workspace": {
-//!     "base_directory": null           // string | null; parent for `work workspace`, may start with ~
-//!   },
-//!   "sessions": {
-//!     "retain": 10                     // number 1..=100; Agy session folders kept
-//!   }
-//! }
+//! version = 1                    # only 1 is understood
+//!
+//! [claude]
+//! executable = "C:\\...\\claude.exe"   # absolute path to the Claude Code CLI; unset = `claude` on PATH
+//! model = "sonnet"               # passed to `claude --model`; never replaced by another model
+//! effort = "low"                 # low | medium | high | xhigh | max; passed to `claude --effort`
+//!
+//! [git]
+//! default_remote = "origin"      # no whitespace, must not start with "-"
+//! base_branch = "main"           # optional; same rules; used only if it exists in the repository
+//!
+//! [workspace]
+//! base_directory = "~/workspaces"  # optional; parent for `work workspace`, may start with ~
 //! ```
+//!
+//! The first release stored a JSON file in the platform config directory; [`import_legacy`] copies
+//! its `git` and `workspace` values once (the Agy-specific keys have no meaning any more).
 //!
 //! Callers: `main.rs` (`load` for each command), `setup.rs` (`load_for_setup`, `save`). Tests are
 //! at the bottom of this file.
@@ -43,42 +39,28 @@ use serde::{Deserialize, Serialize};
 use crate::errors::{io_err, Result, WorkError};
 use crate::paths;
 
-/// Where an Agy session runs. Stored as `"new"`, `"current"` or `"auto"` in the config file and
-/// accepted by `--terminal` on `work agent` and `work rebase`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum TerminalMode {
-    /// Always open a separate terminal window; stop if that is impossible.
-    #[default]
-    New,
-    /// Run in the current terminal.
-    Current,
-    /// Open a new window when possible, otherwise ask before using the current terminal.
-    Auto,
-}
+/// The effort levels the Claude Code CLI documents for `--effort`.
+pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// The `agy` section: how WORK finds and presents Agy. It never holds Agy's own settings.
+/// The `claude` section: how WORK finds and configures the Claude Code CLI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct AgyConfig {
-    /// Absolute path to the Agy executable; `None` = look up `agy` on PATH.
+pub struct ClaudeConfig {
+    /// Absolute path to the Claude Code executable; `None` = look up `claude` on PATH.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub executable: Option<String>,
-    /// Default terminal mode (default `New`); `--terminal` overrides it per run.
-    pub terminal_mode: TerminalMode,
-    /// Linux terminal emulator override (path or name of a supported emulator).
-    pub terminal_executable: Option<String>,
-    /// Copy Agy's response to the clipboard when a run completes (default `true`); `--no-copy`
-    /// disables it per run.
-    pub copy_output: bool,
+    /// Model alias or full name for `--model` (default `sonnet`). WORK never falls back to another.
+    pub model: String,
+    /// Effort level for `--effort` (default `low`).
+    pub effort: String,
 }
 
-impl Default for AgyConfig {
+impl Default for ClaudeConfig {
     fn default() -> Self {
         Self {
             executable: None,
-            terminal_mode: TerminalMode::New,
-            terminal_executable: None,
-            copy_output: true,
+            model: "sonnet".to_string(),
+            effort: "low".to_string(),
         }
     }
 }
@@ -90,6 +72,7 @@ pub struct GitConfig {
     /// Remote to use when a branch has no upstream of its own (default `origin`).
     pub default_remote: String,
     /// Preferred base branch; only used when it exists in the current repository.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
 }
 
@@ -107,21 +90,8 @@ impl Default for GitConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct WorkspaceConfig {
     /// Default parent directory for `work workspace` (may start with `~`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_directory: Option<String>,
-}
-
-/// The `sessions` section: retention of Agy session folders.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SessionsConfig {
-    /// How many recent session folders to keep, 1 to 100 (default 10).
-    pub retain: u32,
-}
-
-impl Default for SessionsConfig {
-    fn default() -> Self {
-        Self { retain: 10 }
-    }
 }
 
 /// The whole config file. `Config::default()` is what every command uses when no file exists, so
@@ -131,51 +101,48 @@ impl Default for SessionsConfig {
 pub struct Config {
     /// Schema version; only `1` is accepted by [`Config::validate`].
     pub version: u32,
-    /// Agy location and presentation.
-    pub agy: AgyConfig,
+    /// Claude Code location and model settings.
+    pub claude: ClaudeConfig,
     /// Git defaults.
     pub git: GitConfig,
     /// Workspace defaults.
     pub workspace: WorkspaceConfig,
-    /// Session retention.
-    pub sessions: SessionsConfig,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             version: 1,
-            agy: AgyConfig::default(),
+            claude: ClaudeConfig::default(),
             git: GitConfig::default(),
             workspace: WorkspaceConfig::default(),
-            sessions: SessionsConfig::default(),
         }
     }
 }
 
-/// Only the real Agy executable names are accepted (Agy is the only supported agent).
-pub fn is_agy_file_name(name: &str) -> bool {
+/// Only the real Claude Code executable names are accepted (Claude is the only supported agent).
+pub fn is_claude_file_name(name: &str) -> bool {
     matches!(
         name.to_lowercase().as_str(),
-        "agy" | "agy.exe" | "agy.cmd" | "agy.bat"
+        "claude" | "claude.exe" | "claude.cmd" | "claude.bat"
     )
 }
 
-/// `agy.executable` must be an absolute path whose file name passes [`is_agy_file_name`].
-pub fn validate_agy_path(value: &str) -> Result<()> {
+/// `claude.executable` must be an absolute path whose file name passes [`is_claude_file_name`].
+pub fn validate_claude_path(value: &str) -> Result<()> {
     let path = Path::new(value);
     if !path.is_absolute() {
         return Err(WorkError::Invalid(format!(
-            "agy.executable must be an absolute path, got {value:?}"
+            "claude.executable must be an absolute path, got {value:?}"
         )));
     }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    if !is_agy_file_name(&name) {
+    if !is_claude_file_name(&name) {
         return Err(WorkError::Invalid(format!(
-            "agy.executable must point to the Agy executable (agy, agy.exe, agy.cmd or agy.bat), got {name:?}"
+            "claude.executable must point to the Claude Code executable (claude, claude.exe, claude.cmd or claude.bat), got {name:?}"
         )));
     }
     Ok(())
@@ -205,25 +172,20 @@ impl Config {
                 self.version
             )));
         }
-        if !(1..=100).contains(&self.sessions.retain) {
+        validate_ref_like("claude.model", &self.claude.model)?;
+        if !EFFORT_LEVELS.contains(&self.claude.effort.as_str()) {
             return Err(WorkError::Invalid(format!(
-                "sessions.retain must be between 1 and 100, got {}",
-                self.sessions.retain
+                "claude.effort must be one of {}, got {:?}",
+                EFFORT_LEVELS.join(", "),
+                self.claude.effort
             )));
+        }
+        if let Some(exe) = &self.claude.executable {
+            validate_claude_path(exe)?;
         }
         validate_ref_like("git.default_remote", &self.git.default_remote)?;
         if let Some(branch) = &self.git.base_branch {
             validate_ref_like("git.base_branch", branch)?;
-        }
-        if let Some(exe) = &self.agy.executable {
-            validate_agy_path(exe)?;
-        }
-        if let Some(term) = &self.agy.terminal_executable {
-            if term.trim().is_empty() {
-                return Err(WorkError::Invalid(
-                    "agy.terminal_executable must not be empty".to_string(),
-                ));
-            }
         }
         if let Some(dir) = &self.workspace.base_directory {
             if dir.trim().is_empty() {
@@ -236,17 +198,24 @@ impl Config {
     }
 }
 
-/// Parse and validate. The error text already contains serde's line/column information.
+/// Parse and validate. The error text already contains the parser's line/column information.
 pub fn parse(text: &str) -> std::result::Result<Config, String> {
-    let cfg: Config = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let cfg: Config = toml::from_str(text).map_err(|e| e.to_string())?;
     cfg.validate().map_err(|e| e.to_string())?;
     Ok(cfg)
 }
 
-/// Load the config for a normal command. A missing file means defaults; a malformed one is an
-/// error that points at `work setup` (which keeps a backup before replacing anything).
+/// Load the config for a normal command. A missing file means defaults (after a one-time import of
+/// the first release's JSON config, if there is one); a malformed one is an error that points at
+/// `work setup` (which keeps a backup before replacing anything).
 pub fn load() -> Result<Config> {
-    load_from(&paths::config_file()?)
+    let path = paths::config_file()?;
+    if !path.exists() {
+        if let Some(imported) = import_legacy(&path)? {
+            return Ok(imported);
+        }
+    }
+    load_from(&path)
 }
 
 /// [`load`] from an explicit path (used by tests and by `work setup --show`).
@@ -263,8 +232,40 @@ pub fn load_from(path: &Path) -> Result<Config> {
     }
 }
 
+/// Import the `git` and `workspace` values of the first release's `config.json` into a new
+/// `config.toml` at `target`. Runs only when there is no `config.toml`; the old file is left where
+/// it is. Anything unreadable is ignored (the defaults apply), because the old file is not WORK's
+/// current format and must never block startup.
+pub fn import_legacy(target: &Path) -> Result<Option<Config>> {
+    let Some(old) = paths::legacy_config_file() else {
+        return Ok(None);
+    };
+    let Ok(text) = fs::read_to_string(&old) else {
+        return Ok(None);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Ok(None);
+    };
+    let mut cfg = Config::default();
+    if let Some(remote) = value["git"]["default_remote"].as_str() {
+        cfg.git.default_remote = remote.to_string();
+    }
+    if let Some(base) = value["git"]["base_branch"].as_str() {
+        cfg.git.base_branch = Some(base.to_string());
+    }
+    if let Some(dir) = value["workspace"]["base_directory"].as_str() {
+        cfg.workspace.base_directory = Some(dir.to_string());
+    }
+    if cfg.validate().is_err() {
+        return Ok(None);
+    }
+    save(&cfg, target)?;
+    Ok(Some(cfg))
+}
+
 /// What `work setup` found when it looked at an existing config file.
 pub struct SetupLoad {
+    /// The loaded config, or the defaults when the file was missing or malformed.
     pub config: Config,
     /// Set when the existing file was malformed: (backup path, parse error). Defaults are used.
     pub malformed: Option<(PathBuf, String)>,
@@ -305,20 +306,23 @@ pub fn backup_file(path: &Path) -> Result<PathBuf> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "config.json".to_string());
+        .unwrap_or_else(|| "config.toml".to_string());
     let backup = path.with_file_name(format!("{name}.bad-{ms}"));
     fs::copy(path, &backup).map_err(io_err(format!("backing up {}", path.display())))?;
     Ok(backup)
 }
 
-/// Validate and write `config` as pretty JSON with a trailing newline, atomically
-/// (`paths::atomic_write`), creating parent directories as needed.
+/// Serialise `config` as TOML text (what [`save`] writes and `work setup --show` prints).
+pub fn to_toml(config: &Config) -> Result<String> {
+    toml::to_string_pretty(config)
+        .map_err(|e| WorkError::Failed(format!("cannot serialise config: {e}")))
+}
+
+/// Validate and write `config` as TOML, atomically (`paths::atomic_write`), creating parent
+/// directories as needed.
 pub fn save(config: &Config, path: &Path) -> Result<()> {
     config.validate()?;
-    let mut bytes = serde_json::to_vec_pretty(config)
-        .map_err(|e| WorkError::Failed(format!("cannot serialise config: {e}")))?;
-    bytes.push(b'\n');
-    paths::atomic_write(path, &bytes)
+    paths::atomic_write(path, to_toml(config)?.as_bytes())
 }
 
 #[cfg(test)]
@@ -328,65 +332,74 @@ mod tests {
     #[test]
     fn defaults_round_trip() {
         let cfg = Config::default();
-        let text = serde_json::to_string(&cfg).unwrap();
+        let text = to_toml(&cfg).unwrap();
         assert_eq!(parse(&text).unwrap(), cfg);
     }
 
     #[test]
-    fn empty_object_gets_safe_defaults() {
-        let cfg = parse("{}").unwrap();
+    fn empty_file_gets_safe_defaults() {
+        let cfg = parse("").unwrap();
         assert_eq!(cfg.git.default_remote, "origin");
-        assert_eq!(cfg.sessions.retain, 10);
-        assert_eq!(cfg.agy.terminal_mode, TerminalMode::New);
-        assert!(cfg.agy.copy_output);
+        assert_eq!(cfg.claude.model, "sonnet");
+        assert_eq!(cfg.claude.effort, "low");
+        assert!(cfg.claude.executable.is_none());
     }
 
     #[test]
     fn unknown_keys_are_rejected() {
-        assert!(parse(r#"{"agent_provider":"other"}"#).is_err());
-        assert!(parse(r#"{"agy":{"model":"x"}}"#).is_err());
+        assert!(parse("agent_provider = \"other\"").is_err());
+        assert!(parse("[claude]\nfallback_model = \"x\"").is_err());
+        assert!(parse("[agy]\nexecutable = \"x\"").is_err());
     }
 
     #[test]
     fn validation_rules() {
-        assert!(parse(r#"{"version":2}"#).is_err());
-        assert!(parse(r#"{"sessions":{"retain":0}}"#).is_err());
-        assert!(parse(r#"{"sessions":{"retain":101}}"#).is_err());
-        assert!(parse(r#"{"git":{"default_remote":"-x"}}"#).is_err());
-        assert!(parse(r#"{"git":{"default_remote":"my remote"}}"#).is_err());
-        assert!(parse(r#"{"git":{"base_branch":""}}"#).is_err());
-        assert!(parse(r#"{"agy":{"terminal_mode":"sometimes"}}"#).is_err());
+        assert!(parse("version = 2").is_err());
+        assert!(parse("[claude]\neffort = \"extreme\"").is_err());
+        assert!(parse("[claude]\nmodel = \"\"").is_err());
+        assert!(parse("[claude]\nmodel = \"-x\"").is_err());
+        assert!(parse("[git]\ndefault_remote = \"-x\"").is_err());
+        assert!(parse("[git]\ndefault_remote = \"my remote\"").is_err());
+        assert!(parse("[git]\nbase_branch = \"\"").is_err());
+        assert!(parse("[workspace]\nbase_directory = \" \"").is_err());
+        assert!(parse("[claude]\neffort = \"max\"\nmodel = \"opus\"").is_ok());
     }
 
     #[test]
-    fn agy_path_must_be_absolute_and_named_agy() {
-        assert!(!is_agy_file_name("claude"));
-        assert!(is_agy_file_name("AGY.EXE"));
-        let abs = if cfg!(windows) { "C:\\tools\\agy.exe" } else { "/usr/bin/agy" };
+    fn claude_path_must_be_absolute_and_named_claude() {
+        assert!(is_claude_file_name("CLAUDE.EXE"));
+        assert!(!is_claude_file_name("agy"));
+        let abs = if cfg!(windows) { "C:\\tools\\claude.exe" } else { "/usr/bin/claude" };
         let wrong = if cfg!(windows) { "C:\\tools\\codex.exe" } else { "/usr/bin/codex" };
-        assert!(validate_agy_path(abs).is_ok());
-        assert!(validate_agy_path(wrong).is_err());
-        assert!(validate_agy_path("agy").is_err());
+        assert!(validate_claude_path(abs).is_ok());
+        assert!(validate_claude_path(wrong).is_err());
+        assert!(validate_claude_path("claude").is_err());
     }
 
     #[test]
     fn save_then_load_and_malformed_backup() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-
+        let path = dir.path().join("config.toml");
         assert_eq!(load_from(&path).unwrap(), Config::default());
-
         let mut cfg = Config::default();
         cfg.git.base_branch = Some("develop".to_string());
+        cfg.claude.model = "opus".to_string();
         save(&cfg, &path).unwrap();
         assert_eq!(load_from(&path).unwrap(), cfg);
-
-        fs::write(&path, "{ not json").unwrap();
+        fs::write(&path, "this is = not [valid").unwrap();
         assert!(matches!(load_from(&path), Err(WorkError::Precondition(_))));
         let loaded = load_for_setup(&path).unwrap();
         let (backup, _msg) = loaded.malformed.expect("malformed file is detected");
-        assert_eq!(fs::read_to_string(backup).unwrap(), "{ not json");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+        assert_eq!(fs::read_to_string(backup).unwrap(), "this is = not [valid");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "this is = not [valid");
         assert_eq!(loaded.config, Config::default());
+    }
+
+    #[test]
+    fn none_values_are_not_written() {
+        let text = to_toml(&Config::default()).unwrap();
+        assert!(!text.contains("executable"));
+        assert!(!text.contains("base_branch"));
+        assert!(text.contains("model = \"sonnet\""));
     }
 }

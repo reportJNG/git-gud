@@ -1,11 +1,19 @@
 //! Platform directories, `~` expansion, lexical path normalisation and atomic file writes.
 //!
-//! Responsibility: every filesystem location WORK owns (config file, session cache) and the one
-//! safe way to write a file (temp file + `sync_all` + rename). Nothing is ever written into the
-//! user's repositories.
+//! Responsibility: every filesystem location WORK owns and the one safe way to write a file (temp
+//! file + `sync_all` + rename). WORK keeps all of its own state in one directory, `~/.work`:
 //!
-//! `WORK_HOME` (optional) relocates config and cache under one directory. It exists so tests never
-//! touch a real user profile; it is not needed in normal use.
+//! ```text
+//! ~/.work/
+//!   work.db        SQLite: repository registry and task metadata
+//!   config.toml    WORK's own settings
+//!   reports/       multi-repository setup reports
+//! ```
+//!
+//! Inside a user's repository WORK writes only to `<repo>/.work/` (see `services::history`).
+//!
+//! `WORK_HOME` (optional) relocates the whole directory. It exists so tests never touch a real user
+//! profile; it is not needed in normal use.
 
 use std::fs;
 use std::io::{self, Write};
@@ -23,28 +31,38 @@ fn work_home_override() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Platform config/cache directories for the application name `work-cli`.
-fn project_dirs() -> Result<ProjectDirs> {
-    ProjectDirs::from("", "", "work-cli")
+/// WORK's data directory: `$WORK_HOME`, else `~/.work`.
+pub fn data_dir() -> Result<PathBuf> {
+    if let Some(home) = work_home_override() {
+        return Ok(home);
+    }
+    home_dir()
+        .map(|h| h.join(".work"))
         .ok_or_else(|| WorkError::Failed("cannot determine your home directory".to_string()))
 }
 
-/// Path of WORK's config file: `$WORK_HOME/config/config.json`, else `config.json` in the
-/// platform config directory (`%APPDATA%\work-cli\config` / `~/.config/work-cli`).
+/// Path of WORK's config file: `<data dir>/config.toml`.
 pub fn config_file() -> Result<PathBuf> {
-    if let Some(home) = work_home_override() {
-        return Ok(home.join("config").join("config.json"));
-    }
-    Ok(project_dirs()?.config_dir().join("config.json"))
+    Ok(data_dir()?.join("config.toml"))
 }
 
-/// Directory holding one folder per Agy session: `$WORK_HOME/cache/sessions`, else `sessions` in
-/// the platform cache directory (`%LOCALAPPDATA%\work-cli\cache` / `~/.cache/work-cli`).
-pub fn sessions_dir() -> Result<PathBuf> {
-    if let Some(home) = work_home_override() {
-        return Ok(home.join("cache").join("sessions"));
+/// Path of the SQLite database: `<data dir>/work.db`.
+pub fn db_file() -> Result<PathBuf> {
+    Ok(data_dir()?.join("work.db"))
+}
+
+/// Directory of multi-repository setup reports: `<data dir>/reports`.
+pub fn reports_dir() -> Result<PathBuf> {
+    Ok(data_dir()?.join("reports"))
+}
+
+/// Where the first release (JSON config, platform directories) kept its config file, so it can be
+/// imported once. `None` when `WORK_HOME` is set (tests) or the platform has no such directory.
+pub fn legacy_config_file() -> Option<PathBuf> {
+    if work_home_override().is_some() {
+        return None;
     }
-    Ok(project_dirs()?.cache_dir().join("sessions"))
+    ProjectDirs::from("", "", "work-cli").map(|d| d.config_dir().join("config.json"))
 }
 
 /// The user's home directory, if the platform can tell.

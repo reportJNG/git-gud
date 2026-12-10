@@ -1558,3 +1558,68 @@ mod rebase_report_tests {
         assert!(lines.iter().any(|l| l.contains("could not resolve host")));
     }
 }
+
+// ───────────────────────────── registry and setup support ─────────────────────────────
+
+/// Absolute path of a file inside the Git directory (`git rev-parse --git-path <name>`), so it is
+/// right for worktrees and submodules too. The file need not exist.
+pub fn git_path(root: &Path, name: &str) -> Result<PathBuf> {
+    let out = run_git_ok(root, &["rev-parse", "--git-path", name], None)?;
+    let text = out.stdout_text();
+    let path = PathBuf::from(&text);
+    Ok(if path.is_absolute() { path } else { root.join(path) })
+}
+
+/// The URL of `origin` (or of the first remote when there is no `origin`), with any embedded
+/// credentials removed. `None` when the repository has no remote.
+pub fn remote_url(root: &Path) -> Result<Option<String>> {
+    let remotes = remotes(root)?;
+    let Some(name) = remotes
+        .iter()
+        .find(|r| r.as_str() == "origin")
+        .or_else(|| remotes.first())
+    else {
+        return Ok(None);
+    };
+    let out = run_git(root, &["remote", "get-url", "--", name], None, &[])?;
+    if !out.success() || out.stdout_text().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(crate::services::sanitize::strip_url_credentials(&out.stdout_text())))
+}
+
+/// The branch the repository's remote calls its default (`refs/remotes/<remote>/HEAD`), if known.
+pub fn default_branch(root: &Path) -> Result<Option<String>> {
+    let remotes = remotes(root)?;
+    let Some(name) = remotes
+        .iter()
+        .find(|r| r.as_str() == "origin")
+        .or_else(|| remotes.first())
+    else {
+        return Ok(None);
+    };
+    remote_head_branch(root, name)
+}
+
+/// Clone `url` into `dest` with Git's output captured and credential prompts disabled, so it is
+/// safe to run behind the TUI. `dest` must not exist or must be an empty directory; its parent is
+/// created. `branch` limits the clone to one branch. A non-zero exit is returned, not raised.
+pub fn clone_captured(url: &str, dest: &Path, branch: Option<&str>) -> Result<GitOutput> {
+    if url.trim().is_empty() || url.starts_with('-') {
+        return Err(WorkError::Invalid(format!("{url:?} is not a usable clone URL")));
+    }
+    if let Some(b) = branch {
+        precheck_branch_name(b).map_err(WorkError::Invalid)?;
+    }
+    let dest_text = path_str(dest)?;
+    let parent = dest.parent().ok_or_else(|| {
+        WorkError::Invalid(format!("{} has no parent directory", dest.display()))
+    })?;
+    std::fs::create_dir_all(parent).map_err(io_err(format!("creating {}", parent.display())))?;
+    let mut args: Vec<&str> = vec!["clone"];
+    if let Some(b) = branch {
+        args.extend(["--branch", b, "--single-branch"]);
+    }
+    args.extend(["--", url, dest_text]);
+    run_git(parent, &args, None, &[("GIT_TERMINAL_PROMPT", "0")])
+}

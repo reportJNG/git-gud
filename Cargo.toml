@@ -1,9 +1,9 @@
 [package]
 name = "git-gud"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.80"
-description = "WORK CLI: ship, agent, workspace and rebase workflows in one small fast native tool"
+description = "WORK CLI: a small terminal workspace for your repositories, with ship, rebase, workspace and Claude workflows"
 license = "MIT"
 repository = "https://github.com/reportJNG/git-gud"
 readme = "README.md"
@@ -17,11 +17,11 @@ path = "src/lib.rs"
 name = "work"
 path = "src/main.rs"
 
-# Test-only stand-in for Agy. It is an example, so `cargo install` never installs it and the
-# release workflow never packages it.
+# Test-only stand-in for the Claude Code CLI. It is an example, so `cargo install` never installs
+# it and the release workflow never packages it.
 [[example]]
-name = "fake_agy"
-path = "tests/support/fake_agy.rs"
+name = "fake_claude"
+path = "tests/support/fake_claude.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -32,12 +32,13 @@ which = "6"
 thiserror = "1"
 ctrlc = { version = "3", features = ["termination"] }
 percent-encoding = "2"
-
-[target.'cfg(windows)'.dependencies]
-arboard = { version = "3", default-features = false }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
+# One local database (registry + task metadata). `bundled` compiles SQLite into the executable, so
+# installed users need no system SQLite.
+rusqlite = { version = "0.32", features = ["bundled"] }
+# `config.toml`.
+toml = "0.8"
+# The terminal UI. `ratatui` re-exports `crossterm`, which is the only backend used.
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 
 [dev-dependencies]
 tempfile = "3"
