@@ -33,3 +33,5 @@ Built and tested on Windows; Linux was type-checked only; the TUI event loop was
 ## Before this release: the first implementation
 
 The first implementation (ship, agent, workspace, rebase, setup, installers, release workflow) was written and statically reviewed without compiling; its details are in git history and in [`docs/plan/`](docs/plan/).
+
+> Note: the earlier Agy-based implementation was also built, linted and tested on Linux x86-64 (`rustc 1.98.1`, 189 tests, 2026-12-07) in a separate bring-up (PR #4). That work touched code this release removes; its `Cargo.lock` and formatting are kept. The Claude/TUI code itself has been type-checked, not run, on Linux.
