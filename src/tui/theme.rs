@@ -268,6 +268,19 @@ pub fn pack_hints<'a>(
         used += w;
         lines.last_mut().expect("one line exists").push((k, l));
     }
+    // The pinned hints share the last line when they fit; otherwise they start a new line, or, when
+    // no line is left, push the last ordinary hints out.
+    if used + pinned_w > width {
+        if lines.len() < max_lines {
+            lines.push(Vec::new());
+        } else {
+            let last = lines.last_mut().expect("one line exists");
+            while used + pinned_w > width && !last.is_empty() {
+                let (k, l) = last.pop().expect("not empty");
+                used -= hint_width(k, l);
+            }
+        }
+    }
     lines
         .last_mut()
         .expect("one line exists")

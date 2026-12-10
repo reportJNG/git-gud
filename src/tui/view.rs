@@ -1,13 +1,15 @@
 //! Drawing the TUI: `render(frame, &App)` and nothing else.
 //!
-//! Responsibility: turn the [`App`] state into ratatui widgets. It reads state and never changes
-//! it (apart from the viewer's scroll bound, a `Cell` that only the drawing code can know). The main
-//! screen is deliberately plain: a header line, the tree on the left, Git status or workspace details
-//! on the right and a shortcut legend at the bottom — no cards, no statistics.
+//! Responsibility: turn the [`App`] state into ratatui widgets, using only the design system in
+//! [`theme`]. It reads state and never changes it (apart from the viewer's scroll bound, a `Cell`
+//! that only the drawing code can know). The main screen is a header, a notice row, two panes
+//! (navigation on the left; Git status and recent Claude tasks on the right) and a footer of
+//! shortcut hints.
 //!
-//! Layout is computed from the frame size on every draw, so a terminal resize needs nothing but a
-//! redraw. Everything is truncated or wrapped to fit; no widget assumes a minimum size (a very small
-//! terminal shows a one-line hint instead).
+//! Layout is computed from the frame size on every draw ([`theme::classify`]), so a terminal resize
+//! needs nothing but a redraw. The whole frame is first painted with the application background, so
+//! no cell is ever transparent. Everything is truncated, wrapped or dropped to fit; the footer is
+//! packed into whole hints, so a shortcut is never cut in half.
 //!
 //! Callers: `tui::mod`. Tests render into ratatui's `TestBackend` (bottom of this file).
 
@@ -20,62 +22,35 @@ use ratatui::Frame;
 use crate::services::repo_scan::SyncStatus;
 use crate::services::workspace_store::Status as WsStatus;
 use crate::tui::app::{App, Mode, Screen, WsRow, SHORTCUTS};
+use crate::tui::theme::{self, SizeClass};
 use crate::ui::truncate_chars;
 
-const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
-
+// Shims for the dialogs and full screens (restyled in the next steps).
+const SPINNER: [&str; 4] = theme::SPINNER;
 fn dim() -> Style {
-    Style::default().add_modifier(Modifier::DIM)
+    theme::muted()
 }
-
 fn bold() -> Style {
-    Style::default().add_modifier(Modifier::BOLD)
+    theme::strong()
 }
-
 fn selected() -> Style {
-    Style::default().add_modifier(Modifier::REVERSED)
+    theme::selected()
 }
-
-/// Colour of a status word (`completed`, `failed`, ...).
-fn status_style(status: &str) -> Style {
-    match status {
-        "completed" | "ok" | "updated" | "cloned" => Style::default().fg(Color::Green),
-        "failed" => Style::default().fg(Color::Red),
-        "incomplete" | "interrupted" | "skipped" | "running" => Style::default().fg(Color::Yellow),
-        _ => dim(),
-    }
-}
-
-/// A rectangle of the given size centred in `area` (shrunk to fit).
+use theme::status_style;
+use theme::wrap_line;
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    }
-}
-
-/// Wrap `text` to `width` columns by characters (no word logic: reports contain code and paths).
-fn wrap_line(text: &str, width: usize) -> Vec<String> {
-    if width == 0 {
-        return vec![String::new()];
-    }
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
-        return vec![String::new()];
-    }
-    chars.chunks(width).map(|c| c.iter().collect()).collect()
+    theme::dialog_rect(area, width, height)
 }
 
 /// Draw the whole UI.
 pub fn render(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    if area.width < 30 || area.height < 8 {
+    // Paint every cell first: nothing below may rely on the terminal's own background.
+    frame.render_widget(Block::default().style(theme::base()), area);
+    if theme::classify(area.width, area.height) == SizeClass::TooSmall {
         frame.render_widget(
-            Paragraph::new("Terminal too small: enlarge the window (Q quits)."),
+            Paragraph::new("Terminal too small: enlarge the window (Q quits).")
+                .style(theme::base()),
             area,
         );
         return;
@@ -107,142 +82,206 @@ pub fn render(frame: &mut Frame, app: &App) {
 
 // ───────────────────────────── main screen ─────────────────────────────
 
+/// The pinned hints of the main screen: always visible, however narrow the terminal is.
+const PINNED: [(&str, &str); 3] = [("?", "help"), ("Esc", "back"), ("Q", "quit")];
+
 fn draw_main(frame: &mut Frame, app: &App, area: Rect) {
+    let class = theme::classify(area.width, area.height);
+    let hints: Vec<(&str, &str)> = SHORTCUTS
+        .iter()
+        .filter(|s| !s.workspaces_only || app.mode == Mode::Workspaces)
+        .filter(|s| !matches!(s.key, "?" | "Q" | "Esc"))
+        .map(|s| theme::split_hint(s.short))
+        .collect();
+    let max_lines = if class == SizeClass::Compact { 2 } else { 3 };
+    let footer = theme::footer(&hints, &PINNED, area.width as usize, max_lines);
+
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(3),
-            Constraint::Length(3),
+            Constraint::Length(footer.len() as u16),
         ])
         .split(area);
-    frame.render_widget(Paragraph::new(header_line(app)), rows[0]);
-    let notice = app
-        .notice
-        .clone()
-        .or_else(|| app.startup_note.clone())
-        .unwrap_or_default();
     frame.render_widget(
-        Paragraph::new(Span::styled(
-            truncate_chars(&notice, area.width as usize),
-            dim(),
-        )),
+        Paragraph::new(header_line(app, area.width as usize)).style(theme::title_bar()),
+        rows[0],
+    );
+    frame.render_widget(
+        Paragraph::new(notice_line(app, area.width as usize)).style(theme::base()),
         rows[1],
     );
 
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-        .split(rows[2]);
+    let body = rows[2];
+    // Which panes fit: two side by side, stacked, or the navigation alone.
+    let (left, right) = if area.width >= 80 {
+        let left_pct = if class == SizeClass::Wide { 50 } else { 55 };
+        let panes = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Percentage(left_pct),
+                Constraint::Percentage(100 - left_pct),
+            ])
+            .split(body);
+        (panes[0], Some(panes[1]))
+    } else if body.height >= 16 {
+        let panes = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .split(body);
+        (panes[0], Some(panes[1]))
+    } else {
+        (body, None)
+    };
     match app.mode {
-        Mode::Files => {
-            draw_tree(frame, app, panes[0]);
-            draw_status(frame, app, panes[1]);
-        }
-        Mode::Workspaces => {
-            draw_workspaces(frame, app, panes[0]);
-            draw_workspace_detail(frame, app, panes[1]);
-        }
+        Mode::Files => draw_tree(frame, app, left),
+        Mode::Workspaces => draw_workspaces(frame, app, left),
     }
-    frame.render_widget(
-        Paragraph::new(legend(app, area.width as usize)).style(dim()),
-        rows[3],
-    );
+    if let Some(right) = right {
+        draw_side(frame, app, right);
+    }
+    frame.render_widget(Paragraph::new(footer).style(theme::base()), rows[3]);
 }
 
-fn header_line(app: &App) -> Line<'static> {
+/// The right-hand column: Git status (or workspace details) above, recent Claude tasks below when
+/// there is room for both.
+fn draw_side(frame: &mut Frame, app: &App, area: Rect) {
+    if area.height >= 12 {
+        let task_rows = app.tasks.len().clamp(1, 4) as u16;
+        let parts = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(5), Constraint::Length(task_rows + 2)])
+            .split(area);
+        match app.mode {
+            Mode::Files => draw_status(frame, app, parts[0]),
+            Mode::Workspaces => draw_workspace_detail(frame, app, parts[0]),
+        }
+        draw_tasks(frame, app, parts[1]);
+    } else {
+        match app.mode {
+            Mode::Files => draw_status(frame, app, area),
+            Mode::Workspaces => draw_workspace_detail(frame, app, area),
+        }
+    }
+}
+
+fn header_line(app: &App, width: usize) -> Line<'static> {
+    let bar = theme::title_bar();
     let mut spans = vec![Span::styled(
-        " work ",
-        Style::default().add_modifier(Modifier::REVERSED),
+        " WORK ",
+        Style::default()
+            .fg(theme::BG)
+            .bg(theme::ACCENT)
+            .add_modifier(Modifier::BOLD),
     )];
     match app.repo() {
         Some(repo) => {
-            spans.push(Span::styled(format!(" {} ", repo.name), bold()));
+            spans.push(Span::styled(
+                format!("  {} ", repo.name),
+                bar.add_modifier(Modifier::BOLD),
+            ));
             if let Some(branch) = &app.view.branch {
-                spans.push(Span::raw(format!("· {branch} ")));
+                spans.push(Span::styled(
+                    format!("on {branch} "),
+                    bar.fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+                ));
             }
             if app.view.ahead > 0 || app.view.behind > 0 {
                 spans.push(Span::styled(
                     format!("↑{} ↓{} ", app.view.ahead, app.view.behind),
-                    dim(),
+                    bar.fg(theme::MUTED),
                 ));
             }
             let changes = app.view.changes.len();
             if changes > 0 {
                 spans.push(Span::styled(
-                    format!("· {changes} changed "),
-                    Style::default().fg(Color::Yellow),
+                    format!("{}{changes} changed ", theme::SEP.trim_start()),
+                    bar.fg(theme::WARN),
                 ));
             } else if app.view.error.is_none() {
-                spans.push(Span::styled("· clean ", Style::default().fg(Color::Green)));
-            }
-            match app.view.sync {
-                Some(SyncStatus::NeedsSync) => spans.push(Span::styled(
-                    "· dependencies changed: press 6 ",
-                    Style::default().fg(Color::Yellow),
-                )),
-                Some(SyncStatus::NeverPrepared) => {
-                    spans.push(Span::styled("· not prepared: press 5 ", dim()))
-                }
-                _ => {}
+                spans.push(Span::styled("· clean ", bar.fg(theme::OK)));
             }
         }
         None => spans.push(Span::styled(
-            " no repository registered: press A ",
-            Style::default().fg(Color::Yellow),
+            "  no repository registered: press A ",
+            bar.fg(theme::WARN),
         )),
     }
     let (current, old) = app.ws_counts();
-    spans.push(Span::styled(
-        format!("· workspaces {current} current / {old} old"),
-        dim(),
-    ));
+    let right = format!("workspaces {current} current / {old} old ");
+    let left_w: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+    if left_w + right.chars().count() < width {
+        spans.push(Span::styled(
+            " ".repeat(width - left_w - right.chars().count()),
+            bar,
+        ));
+        spans.push(Span::styled(right, bar.fg(theme::MUTED)));
+    }
     Line::from(spans)
 }
 
-/// The shortcut legend: up to two lines of context-sensitive shortcuts, then a fixed last line
-/// that always keeps help and quit visible, however narrow the terminal is.
-fn legend(app: &App, width: usize) -> Vec<Line<'static>> {
-    let mode_is_ws = app.mode == Mode::Workspaces;
-    let items: Vec<&str> = SHORTCUTS
-        .iter()
-        .filter(|s| !s.workspaces_only || mode_is_ws)
-        .filter(|s| !matches!(s.key, "?" | "Q" | "Esc"))
-        .map(|s| s.short)
-        .collect();
-    let mut lines = vec![String::new()];
-    for item in items {
-        let current = lines.last_mut().expect("one line exists");
-        if !current.is_empty()
-            && current.chars().count() + item.chars().count() + 5 > width.saturating_sub(1)
-        {
-            lines.push(item.to_string());
-        } else {
-            if !current.is_empty() {
-                current.push_str("  ·  ");
-            }
-            current.push_str(item);
+/// The row under the header: a notice or update result if there is one, then what needs attention
+/// (dependencies), otherwise the path of the repository.
+fn notice_line(app: &App, width: usize) -> Line<'static> {
+    let (text, color) = if let Some(n) = app.notice.clone().or_else(|| app.startup_note.clone()) {
+        (n, theme::WARN)
+    } else {
+        match (app.view.sync, app.repo()) {
+            (Some(SyncStatus::NeedsSync), _) => (
+                "Dependencies changed since the last setup: press 6 to sync.".to_string(),
+                theme::WARN,
+            ),
+            (Some(SyncStatus::NeverPrepared), _) => (
+                "Not prepared yet: press 5 to run Claude Project Setup.".to_string(),
+                theme::MUTED,
+            ),
+            (_, Some(repo)) => (repo.path.clone(), theme::MUTED),
+            (_, None) => (
+                "Press A to register a repository, or P to set the directories.".to_string(),
+                theme::MUTED,
+            ),
         }
+    };
+    Line::from(Span::styled(
+        format!(" {}", truncate_chars(&text, width.saturating_sub(2))),
+        Style::default().fg(color).bg(theme::BG),
+    ))
+}
+
+/// Style of a Git status label (` M`, `??`, `D `...).
+fn change_style(label: &str) -> Style {
+    if label.contains('D') {
+        theme::err()
+    } else if label.contains('?') || label.contains('A') {
+        theme::ok()
+    } else {
+        theme::warn()
     }
-    let mut out: Vec<Line<'static>> = lines
-        .into_iter()
-        .take(2)
-        .map(|l| Line::from(truncate_chars(&l, width)))
-        .collect();
-    out.push(Line::from(Span::styled(
-        truncate_chars("? help  ·  Esc back  ·  Q quit", width),
-        bold(),
-    )));
-    out
 }
 
 fn draw_tree(frame: &mut Frame, app: &App, area: Rect) {
     let title = app
         .repo()
-        .map(|r| format!(" {} ", r.name))
-        .unwrap_or_else(|| " files ".to_string());
-    let block = Block::default().borders(Borders::ALL).title(title);
+        .map(|r| format!("{} · files", r.name))
+        .unwrap_or_else(|| "files".to_string());
+    let block = theme::panel(&title, true);
+    if app.tree.nodes.is_empty() {
+        let hint = if app.repo().is_none() {
+            "No repository selected.\n\nPress A to register one, or Tab to switch."
+        } else {
+            "This folder is empty."
+        };
+        frame.render_widget(
+            Paragraph::new(hint)
+                .style(theme::muted())
+                .wrap(Wrap { trim: false })
+                .block(block),
+            area,
+        );
+        return;
+    }
     let changed: std::collections::HashMap<&str, &str> = app
         .view
         .changes
@@ -250,22 +289,19 @@ fn draw_tree(frame: &mut Frame, app: &App, area: Rect) {
         .map(|(l, p)| (p.as_str(), l.as_str()))
         .collect();
     let root = app.tree.root.clone();
+    let inner_w = area.width.saturating_sub(3) as usize;
     let items: Vec<ListItem> = app
         .tree
         .nodes
         .iter()
         .map(|n| {
             let indent = "  ".repeat(n.depth);
-            let marker = if n.filler {
+            let marker = if n.filler || !n.is_dir {
                 " "
-            } else if n.is_dir {
-                if n.expanded {
-                    "▾"
-                } else {
-                    "▸"
-                }
+            } else if n.expanded {
+                theme::OPEN
             } else {
-                " "
+                theme::CLOSED
             };
             let rel = n
                 .path
@@ -273,108 +309,140 @@ fn draw_tree(frame: &mut Frame, app: &App, area: Rect) {
                 .unwrap_or(&n.path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let status = if n.is_dir {
+            let status: Option<(String, Style)> = if n.is_dir {
                 let prefix = format!("{rel}/");
                 app.view
                     .changes
                     .iter()
                     .any(|(_, p)| p.starts_with(&prefix))
-                    .then_some("•")
+                    .then(|| ("•".to_string(), theme::warn()))
             } else {
-                changed.get(rel.as_str()).copied()
+                changed
+                    .get(rel.as_str())
+                    .map(|s| (s.trim().to_string(), change_style(s)))
             };
-            let mut spans = vec![Span::raw(format!(
+            let name = format!(
                 "{indent}{marker} {}{}",
                 n.name,
                 if n.is_dir { "/" } else { "" }
-            ))];
-            if let Some(s) = status {
-                spans.push(Span::styled(
-                    format!("  {}", s.trim()),
-                    Style::default().fg(Color::Yellow),
-                ));
+            );
+            let name_style = if n.filler {
+                theme::muted()
+            } else if n.is_dir {
+                theme::accent().remove_modifier(Modifier::BOLD)
+            } else {
+                theme::text()
+            };
+            let mut spans = vec![Span::styled(
+                truncate_chars(&name, inner_w.saturating_sub(4)),
+                name_style,
+            )];
+            if let Some((s, style)) = status {
+                spans.push(Span::styled(format!("  {s}"), style));
             }
             ListItem::new(Line::from(spans))
         })
         .collect();
     let mut state = ListState::default();
-    state.select(if app.tree.nodes.is_empty() {
-        None
-    } else {
-        Some(app.tree.selected)
-    });
+    state.select(Some(app.tree.selected));
     frame.render_stateful_widget(
-        List::new(items).block(block).highlight_style(selected()),
+        List::new(items)
+            .block(block)
+            .highlight_style(selected())
+            .highlight_symbol("▌"),
         area,
         &mut state,
     );
 }
 
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
+    let width = area.width.saturating_sub(4) as usize;
     let mut lines: Vec<Line> = Vec::new();
     if let Some(err) = &app.view.error {
         lines.push(Line::from(Span::styled(
-            truncate_chars(err, area.width as usize),
-            Style::default().fg(Color::Red),
+            truncate_chars(err, width),
+            theme::err(),
         )));
     }
-    lines.push(Line::from(Span::styled("GIT STATUS", bold())));
     match (&app.view.branch, app.view.changes.is_empty()) {
-        (Some(b), true) => lines.push(Line::from(format!("{b}  — working tree clean"))),
-        (Some(b), false) => lines.push(Line::from(format!(
-            "{b}  — {} changed",
-            app.view.changes.len()
+        (Some(b), clean) => {
+            let mut spans = vec![Span::styled(truncate_chars(b, width / 2), theme::accent())];
+            spans.push(if clean {
+                Span::styled("  working tree clean", theme::ok())
+            } else {
+                Span::styled(
+                    format!("  {} changed", app.view.changes.len()),
+                    theme::warn(),
+                )
+            });
+            lines.push(Line::from(spans));
+        }
+        (None, _) => lines.push(Line::from(Span::styled(
+            "detached HEAD or not a Git repository",
+            theme::muted(),
         ))),
-        (None, _) => lines.push(Line::from("detached HEAD or not a Git repository")),
     }
     if let Some(up) = &app.view.upstream {
         lines.push(Line::from(Span::styled(
-            format!("tracks {up}  ↑{} ↓{}", app.view.ahead, app.view.behind),
-            dim(),
+            truncate_chars(
+                &format!("tracks {up}  ↑{} ↓{}", app.view.ahead, app.view.behind),
+                width,
+            ),
+            theme::muted(),
         )));
     }
-    let room = (area.height as usize).saturating_sub(10).max(3);
+    if !app.view.changes.is_empty() {
+        lines.push(Line::default());
+    }
+    // rows left after the header lines and the borders; always show at least a few
+    let room = (area.height as usize)
+        .saturating_sub(lines.len() + 3)
+        .max(1);
     for (label, path) in app.view.changes.iter().take(room) {
         lines.push(Line::from(vec![
-            Span::styled(
-                format!("{:<3}", label.trim()),
-                Style::default().fg(Color::Yellow),
-            ),
-            Span::raw(truncate_chars(path, area.width as usize - 6)),
+            Span::styled(format!("{:<3}", label.trim()), change_style(label)),
+            Span::styled(truncate_chars(path, width.saturating_sub(3)), theme::text()),
         ]));
     }
     if app.view.changes.len() > room {
         lines.push(Line::from(Span::styled(
             format!("… {} more", app.view.changes.len() - room),
-            dim(),
+            theme::muted(),
         )));
     }
-    lines.push(Line::default());
-    lines.push(Line::from(Span::styled(
-        "RECENT CLAUDE TASKS (H: all)",
-        bold(),
-    )));
+    frame.render_widget(
+        Paragraph::new(lines).block(theme::panel("Git status", false)),
+        area,
+    );
+}
+
+fn draw_tasks(frame: &mut Frame, app: &App, area: Rect) {
+    let width = area.width.saturating_sub(4) as usize;
+    let mut lines: Vec<Line> = Vec::new();
     if app.tasks.is_empty() {
-        lines.push(Line::from(Span::styled("none yet", dim())));
+        lines.push(Line::from(Span::styled(
+            "No Claude tasks yet: press 2 to run one.",
+            theme::muted(),
+        )));
     }
-    for t in app.tasks.iter().take(4) {
+    let room = area.height.saturating_sub(2) as usize;
+    for t in app.tasks.iter().take(room) {
+        let summary = t
+            .summary_en
+            .as_deref()
+            .and_then(|s| s.lines().next())
+            .unwrap_or(&t.prompt);
         lines.push(Line::from(vec![
             Span::styled(format!("{:<11}", t.status), status_style(&t.status)),
-            Span::raw(format!("{:<8}", t.task_type)),
+            Span::styled(format!("{:<8}", t.task_type), theme::muted()),
             Span::styled(
-                truncate_chars(
-                    t.summary_en
-                        .as_deref()
-                        .and_then(|s| s.lines().next())
-                        .unwrap_or(&t.prompt),
-                    (area.width as usize).saturating_sub(24),
-                ),
-                dim(),
+                truncate_chars(summary, width.saturating_sub(19)),
+                theme::text(),
             ),
         ]));
     }
     frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL)),
+        Paragraph::new(lines).block(theme::panel("Claude tasks · H all", false)),
         area,
     );
 }
@@ -382,6 +450,16 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_workspaces(frame: &mut Frame, app: &App, area: Rect) {
     let (current, old) = app.ws_counts();
     let rows = app.ws_rows();
+    let block = theme::panel("workspaces", true);
+    if rows.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No task workspaces yet.\n\nPress N to create one.")
+                .style(theme::muted())
+                .block(block),
+            area,
+        );
+        return;
+    }
     let items: Vec<ListItem> = rows
         .iter()
         .map(|row| match row {
@@ -392,96 +470,102 @@ fn draw_workspaces(frame: &mut Frame, app: &App, area: Rect) {
                     ("OLD", old)
                 };
                 let arrow = if app.collapsed.contains(status.as_str()) {
-                    "▸"
+                    theme::CLOSED
                 } else {
-                    "▾"
+                    theme::OPEN
                 };
                 ListItem::new(Line::from(vec![
-                    Span::styled(format!("{arrow} {name}"), bold()),
-                    Span::styled(format!("  {count}"), dim()),
+                    Span::styled(format!("{arrow} {name}"), theme::accent()),
+                    Span::styled(format!("  {count}"), theme::muted()),
                 ]))
             }
             WsRow::Workspace(i) => {
                 let ws = &app.workspaces[*i];
                 let arrow = if app.expanded_ws.contains(&ws.id) {
-                    "▾"
+                    theme::OPEN
                 } else {
-                    "▸"
+                    theme::CLOSED
                 };
                 let n = ws.repos.len();
                 ListItem::new(Line::from(vec![
-                    Span::raw(format!("  {arrow} {}", ws.name)),
+                    Span::styled(format!("  {arrow} {}", ws.name), theme::strong()),
                     Span::styled(
                         format!("   {n} project{}", if n == 1 { "" } else { "s" }),
-                        dim(),
+                        theme::muted(),
                     ),
                 ]))
             }
             WsRow::Repo(w, r) => {
                 let repo = &app.workspaces[*w].repos[*r];
                 ListItem::new(Line::from(vec![
-                    Span::raw(format!("      {}", repo.project_name)),
-                    Span::styled(format!("  {}", repo.branch), dim()),
+                    Span::styled(format!("      {}", repo.project_name), theme::text()),
+                    Span::styled(format!("  {}", repo.branch), theme::muted()),
                 ]))
             }
         })
         .collect();
     let mut state = ListState::default();
-    state.select(if rows.is_empty() {
-        None
-    } else {
-        Some(app.ws_cursor.min(rows.len() - 1))
-    });
-    let block = Block::default().borders(Borders::ALL).title(" workspaces ");
+    state.select(Some(app.ws_cursor.min(rows.len() - 1)));
     frame.render_stateful_widget(
-        List::new(items).block(block).highlight_style(selected()),
+        List::new(items)
+            .block(block)
+            .highlight_style(selected())
+            .highlight_symbol("▌"),
         area,
         &mut state,
     );
 }
 
 fn draw_workspace_detail(frame: &mut Frame, app: &App, area: Rect) {
+    let width = area.width.saturating_sub(4) as usize;
     let mut lines: Vec<Line> = Vec::new();
     match app.selected_workspace() {
         None => {
-            lines.push(Line::from(Span::styled("No workspace selected.", dim())));
+            lines.push(Line::from(Span::styled(
+                "No workspace selected.",
+                theme::strong(),
+            )));
             lines.push(Line::default());
-            lines.push(Line::from(
+            lines.push(Line::from(Span::styled(
                 "N creates a task: one directory, several repositories,",
-            ));
-            lines.push(Line::from(
+                theme::muted(),
+            )));
+            lines.push(Line::from(Span::styled(
                 "matching branches generated from each project's prefix.",
-            ));
+                theme::muted(),
+            )));
         }
         Some(ws) => {
-            lines.push(Line::from(Span::styled(ws.name.clone(), bold())));
+            lines.push(Line::from(Span::styled(ws.name.clone(), theme::accent())));
             lines.push(Line::from(Span::styled(
-                truncate_chars(&ws.path, area.width as usize - 4),
-                dim(),
+                truncate_chars(&ws.path, width),
+                theme::muted(),
             )));
-            lines.push(Line::from(format!(
-                "{}  ·  created {}",
-                ws.status.as_str(),
-                ws.created_at
-            )));
+            lines.push(Line::from(vec![
+                Span::styled(ws.status.as_str().to_string(), theme::ok()),
+                Span::styled(format!("  ·  created {}", ws.created_at), theme::muted()),
+            ]));
             lines.push(Line::default());
             for r in &ws.repos {
                 lines.push(Line::from(vec![
                     Span::styled(
                         format!("{:<18}", truncate_chars(&r.project_name, 18)),
-                        bold(),
+                        theme::strong(),
                     ),
-                    Span::raw(r.branch.clone()),
+                    Span::styled(
+                        truncate_chars(&r.branch, width.saturating_sub(18)),
+                        theme::text(),
+                    ),
                 ]));
                 lines.push(Line::from(Span::styled(
-                    format!("  {}", truncate_chars(&r.path, area.width as usize - 6)),
-                    dim(),
+                    format!("  {}", truncate_chars(&r.path, width.saturating_sub(2))),
+                    theme::muted(),
                 )));
             }
         }
     }
     frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" details ")),
+        Paragraph::new(lines).block(theme::panel("details", false)),
         area,
     );
 }
@@ -909,14 +993,15 @@ mod tests {
             "fantasy-api",
             "main",
             "1 changed",
-            "GIT STATUS",
+            "Git status",
+            "Claude tasks",
             "src/lib.rs",
-            "1 ship",
-            "2 claude",
-            "3 rebase",
-            "Q quit",
-            "H history",
-            "? help",
+            "ship",
+            "claude",
+            "rebase",
+            "quit",
+            "history",
+            "help",
         ] {
             assert!(screen.contains(needle), "missing {needle:?} in:\n{screen}");
         }
@@ -959,8 +1044,8 @@ mod tests {
             "fdz-71",
             "fdz-60",
             "0 project",
-            "M move current/old",
-            "D remove",
+            "move current/old",
+            "remove",
         ] {
             assert!(screen.contains(needle), "missing {needle:?} in:\n{screen}");
         }
