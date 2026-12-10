@@ -41,6 +41,7 @@ fn context(repo: Option<registry::Repository>, roots: Roots) -> JobContext {
 
 #[test]
 fn an_agent_job_streams_progress_and_leaves_a_report_and_a_database_row() {
+    let _serial = serial();
     env();
     let db = Db::open().unwrap();
     let repo = repo_named("tui-agent");
@@ -70,6 +71,7 @@ fn an_agent_job_streams_progress_and_leaves_a_report_and_a_database_row() {
 
 #[test]
 fn a_failed_agent_job_is_reported_as_not_ok() {
+    let _serial = serial();
     env();
     let db = Db::open().unwrap();
     let repo = repo_named("tui-fail");
@@ -94,6 +96,7 @@ fn a_failed_agent_job_is_reported_as_not_ok() {
 
 #[test]
 fn the_startup_job_clones_updates_and_summarises_without_demanding_attention() {
+    let _serial = serial();
     env();
     let fx = Fixture::new();
     // the job uses the WORK_HOME database, so register there with the fixture's repository
@@ -135,6 +138,7 @@ fn the_startup_job_clones_updates_and_summarises_without_demanding_attention() {
 
 #[test]
 fn the_create_job_makes_the_workspace_and_a_second_identical_one_is_refused() {
+    let _serial = serial();
     env();
     let fx = Fixture::new();
     let db = Db::open().unwrap();
@@ -178,6 +182,7 @@ fn the_create_job_makes_the_workspace_and_a_second_identical_one_is_refused() {
 
 #[test]
 fn rename_and_remove_jobs_use_the_same_plans_as_the_command_line() {
+    let _serial = serial();
     env();
     let fx = Fixture::new();
     let db = Db::open().unwrap();
@@ -223,4 +228,11 @@ fn rename_and_remove_jobs_use_the_same_plans_as_the_command_line() {
         .unwrap()
         .is_none());
     let _ = fs::metadata(&fx.roots.main_dir);
+}
+
+/// The jobs share one database (`WORK_HOME`) and the startup job walks every registered
+/// repository, so these tests run one at a time.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
