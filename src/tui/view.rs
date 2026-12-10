@@ -14,9 +14,9 @@
 //! Callers: `tui::mod`. Tests render into ratatui's `TestBackend` (bottom of this file).
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::services::repo_scan::SyncStatus;
@@ -25,14 +25,8 @@ use crate::tui::app::{App, Mode, Screen, WsRow, SHORTCUTS};
 use crate::tui::theme::{self, SizeClass};
 use crate::ui::truncate_chars;
 
-// Shims for the dialogs and full screens (restyled in the next steps).
+// Short local names for the few theme items every screen uses.
 const SPINNER: [&str; 4] = theme::SPINNER;
-fn dim() -> Style {
-    theme::muted()
-}
-fn bold() -> Style {
-    theme::strong()
-}
 fn selected() -> Style {
     theme::selected()
 }
@@ -974,19 +968,70 @@ fn draw_paths(frame: &mut Frame, f: &crate::tui::app::PathsForm, area: Rect) {
 
 // ───────────────────────────── full screens ─────────────────────────────
 
-fn full(frame: &mut Frame, area: Rect, title: &str) -> Rect {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" {title} "));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    inner
+/// The frame shared by every full screen: a title bar (name of the screen and a context note), a
+/// bordered body and a footer of hints. Returns the body's inner area.
+fn screen_frame(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    context: &str,
+    hints: &[(&str, &str)],
+) -> Rect {
+    let footer = theme::footer(
+        hints,
+        &[],
+        area.width as usize,
+        if area.width >= 80 { 1 } else { 2 },
+    );
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(footer.len() as u16),
+        ])
+        .split(area);
+    let bar = theme::title_bar();
+    let used = title.chars().count() + 8;
+    let context = truncate_chars(context, (area.width as usize).saturating_sub(used + 2));
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                " WORK ",
+                Style::default()
+                    .fg(theme::BG)
+                    .bg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  {title} "), bar.add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {context}"), bar.fg(theme::MUTED)),
+        ]))
+        .style(bar),
+        rows[0],
+    );
+    let block = theme::panel("", true);
+    let inner = block.inner(rows[1]);
+    frame.render_widget(block, rows[1]);
+    frame.render_widget(Paragraph::new(footer).style(theme::base()), rows[2]);
+    // one column of padding inside the border
+    Rect {
+        x: inner.x + 1.min(inner.width / 2),
+        y: inner.y,
+        width: inner.width.saturating_sub(2),
+        height: inner.height,
+    }
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    let inner = full(frame, area, "Help — any key closes");
+    let inner = screen_frame(
+        frame,
+        area,
+        "Help",
+        "keyboard shortcuts",
+        &[("Any key", "close")],
+    );
     let mut lines = vec![
-        Line::from(Span::styled("SHORTCUTS", bold())),
+        Line::from(Span::styled("SHORTCUTS", theme::accent())),
         Line::default(),
     ];
     for s in SHORTCUTS {
@@ -996,39 +1041,57 @@ fn draw_help(frame: &mut Frame, area: Rect) {
             ""
         };
         lines.push(Line::from(vec![
-            Span::styled(format!("{:<8}", s.key), bold()),
-            Span::raw(format!("{}{scope}", s.what)),
+            Span::styled(format!(" {:<6}", s.key), theme::key_chip()),
+            Span::styled(format!("  {}{scope}", s.what), theme::text()),
         ]));
     }
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
         "Every Claude task is saved in <repository>/.work/history/ and listed under H.",
-        dim(),
+        theme::muted(),
     )));
     lines.push(Line::from(Span::styled(
         "Ship, Rebase and Workspace ask their questions in the terminal, then return here.",
-        dim(),
+        theme::muted(),
     )));
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(theme::text())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
 }
 
 fn draw_history(frame: &mut Frame, _app: &App, h: &crate::tui::app::HistoryState, area: Rect) {
-    let title = format!(
-        "History — {} (Enter opens · Tab filter · Esc back)",
-        if h.only_current {
-            "this repository"
-        } else {
-            "all repositories"
-        }
+    let scope = if h.only_current {
+        "this repository"
+    } else {
+        "all repositories"
+    };
+    let inner = screen_frame(
+        frame,
+        area,
+        "History",
+        &format!("Claude tasks · {scope}"),
+        &[
+            ("↑↓", "move"),
+            ("Enter", "open report"),
+            ("Tab", "filter"),
+            ("Esc", "back"),
+        ],
     );
-    let inner = full(frame, area, &title);
     if h.tasks.is_empty() {
         frame.render_widget(
-            Paragraph::new("No Claude tasks recorded yet. Press 2 on the main screen to run one."),
+            Paragraph::new(
+                "No Claude tasks recorded yet.\n\nPress 2 on the main screen to run one.",
+            )
+            .style(theme::muted()),
             inner,
         );
         return;
     }
+    let wide = inner.width >= 80;
+    let summary_w = (inner.width as usize).saturating_sub(if wide { 62 } else { 40 });
     let items: Vec<ListItem> = h
         .tasks
         .iter()
@@ -1038,36 +1101,58 @@ fn draw_history(frame: &mut Frame, _app: &App, h: &crate::tui::app::HistoryState
                 .as_deref()
                 .and_then(|s| s.lines().next())
                 .unwrap_or(&t.prompt);
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("#{:<4}", t.id), dim()),
-                Span::raw(format!(
-                    "{} ",
-                    truncate_chars(&t.started_at.replace('T', " ").replace('Z', ""), 16)
-                )),
-                Span::styled(format!("{:<11}", t.status), status_style(&t.status)),
-                Span::raw(format!("{:<8}", t.task_type)),
-                Span::styled(format!("{:<16}", truncate_chars(&t.repo_name, 16)), bold()),
-                Span::raw(truncate_chars(
-                    summary,
-                    (inner.width as usize).saturating_sub(64),
-                )),
-            ]))
+            let mut spans = vec![Span::styled(format!("#{:<4}", t.id), theme::muted())];
+            if wide {
+                spans.push(Span::styled(
+                    format!(
+                        "{} ",
+                        truncate_chars(&t.started_at.replace('T', " ").replace('Z', ""), 16)
+                    ),
+                    theme::muted(),
+                ));
+            }
+            spans.push(Span::styled(
+                format!("{:<11}", t.status),
+                status_style(&t.status),
+            ));
+            spans.push(Span::styled(format!("{:<8}", t.task_type), theme::muted()));
+            if wide {
+                spans.push(Span::styled(
+                    format!("{:<16}", truncate_chars(&t.repo_name, 15)),
+                    theme::strong(),
+                ));
+            }
+            spans.push(Span::styled(
+                truncate_chars(summary, summary_w.max(8)),
+                theme::text(),
+            ));
+            ListItem::new(Line::from(spans))
         })
         .collect();
     let mut state = ListState::default();
     state.select(Some(h.cursor.min(h.tasks.len() - 1)));
     frame.render_stateful_widget(
-        List::new(items).highlight_style(selected()),
+        List::new(items)
+            .style(theme::text())
+            .highlight_style(selected())
+            .highlight_symbol("▌"),
         inner,
         &mut state,
     );
 }
 
 fn draw_viewer(frame: &mut Frame, v: &crate::tui::app::ViewerState, area: Rect) {
-    let inner = full(
+    let inner = screen_frame(
         frame,
         area,
-        &format!("{} (↑/↓ PgUp/PgDn Home/End · Esc back)", v.title),
+        "Viewer",
+        &v.title,
+        &[
+            ("↑↓", "scroll"),
+            ("PgUp/PgDn", "page"),
+            ("Home/End", "top/bottom"),
+            ("Esc", "back"),
+        ],
     );
     let width = inner.width.max(1) as usize;
     let display: Vec<String> = v.lines.iter().flat_map(|l| wrap_line(l, width)).collect();
@@ -1080,61 +1165,74 @@ fn draw_viewer(frame: &mut Frame, v: &crate::tui::app::ViewerState, area: Rect) 
         .take(inner.height as usize)
         .map(|l| Line::from(l.clone()))
         .collect();
-    frame.render_widget(Paragraph::new(visible), inner);
+    frame.render_widget(Paragraph::new(visible).style(theme::text()), inner);
 }
 
 fn draw_busy(frame: &mut Frame, app: &App, b: &crate::tui::app::BusyState, area: Rect) {
-    let inner = full(frame, area, &b.title);
-    let secs = b.started.elapsed().as_secs();
-    let head = if b.cancelling {
-        format!(
-            "{} stopping… {secs}s (the output so far is kept)",
-            SPINNER[app.spinner % SPINNER.len()]
-        )
+    let hints: &[(&str, &str)] = if b.cancelling {
+        &[("Wait", "stopping")]
     } else {
-        format!(
-            "{} working… {secs}s   Esc cancels",
-            SPINNER[app.spinner % SPINNER.len()]
-        )
+        &[("Esc", "cancel")]
     };
-    let mut lines = vec![Line::from(Span::styled(head, bold())), Line::default()];
+    let inner = screen_frame(frame, area, &b.title, "running", hints);
+    let secs = b.started.elapsed().as_secs();
+    let spin = SPINNER[app.spinner % SPINNER.len()];
+    let head = if b.cancelling {
+        Line::from(vec![
+            Span::styled(format!("{spin} "), theme::warn()),
+            Span::styled(
+                format!("stopping… {secs}s (the output so far is kept)"),
+                theme::warn(),
+            ),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(format!("{spin} "), theme::accent()),
+            Span::styled(format!("working… {secs}s"), theme::strong()),
+            Span::styled("   Esc cancels", theme::muted()),
+        ])
+    };
+    let mut lines = vec![head, Line::default()];
     let room = (inner.height as usize).saturating_sub(2);
     let skip = b.lines.len().saturating_sub(room);
     for l in b.lines.iter().skip(skip) {
-        lines.push(Line::from(truncate_chars(l, inner.width as usize)));
+        lines.push(Line::from(Span::styled(
+            truncate_chars(l, inner.width as usize),
+            theme::text(),
+        )));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines).style(theme::text()), inner);
 }
 
 fn draw_result(frame: &mut Frame, r: &crate::tui::app::ResultState, area: Rect) {
-    let hint = if r.report.is_some() {
-        "O opens the report · Enter closes"
+    let mut hints = vec![("Enter", "close"), ("↑↓", "scroll")];
+    if r.report.is_some() {
+        hints.insert(0, ("O", "open report"));
+    }
+    let inner = screen_frame(frame, area, &r.title, "result", &hints);
+    let (mark, style) = if r.ok {
+        ("✓ done", theme::ok())
     } else {
-        "Enter closes"
-    };
-    let inner = full(frame, area, &format!("{} — {hint}", r.title));
-    let style = if r.ok {
-        Style::default().fg(Color::Green)
-    } else {
-        Style::default().fg(Color::Red)
+        ("✗ did not complete", theme::err())
     };
     let mut lines = vec![
-        Line::from(Span::styled(
-            if r.ok {
-                "✓ done"
-            } else {
-                "✗ did not complete"
-            },
-            style,
-        )),
+        Line::from(Span::styled(mark, style.add_modifier(Modifier::BOLD))),
         Line::default(),
     ];
     let room = (inner.height as usize).saturating_sub(2);
     let scroll = r.scroll.min(r.lines.len().saturating_sub(room));
     for l in r.lines.iter().skip(scroll).take(room) {
-        lines.push(Line::from(truncate_chars(l, inner.width as usize)));
+        lines.push(Line::from(Span::styled(
+            truncate_chars(l, inner.width as usize),
+            theme::text(),
+        )));
     }
-    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Left), inner);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(theme::text())
+            .alignment(Alignment::Left),
+        inner,
+    );
 }
 
 #[cfg(test)]
