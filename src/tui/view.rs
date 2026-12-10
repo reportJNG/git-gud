@@ -1451,4 +1451,196 @@ mod tests {
         assert_eq!(wrap_line("", 4), [""]);
         assert_eq!(wrap_line("é日本語", 2), ["é日", "本語"]);
     }
+
+    /// Every screen of the app, built from the same fixtures as the tests above.
+    fn every_screen() -> Vec<(&'static str, App)> {
+        use crate::tui::app::{
+            ConfirmAction, ConfirmState, HistoryState, InputKind, InputState, JobSpec, PathsForm,
+            ResultState, SelectItem, SelectState, ViewerState,
+        };
+        let mut out = Vec::new();
+        let mut push = |name, f: &dyn Fn(&mut App)| {
+            let mut a = app();
+            f(&mut a);
+            out.push((name, a));
+        };
+        push("main", &|_| {});
+        push("workspaces", &|a| a.mode = Mode::Workspaces);
+        push("picker", &|a| a.screen = Screen::Picker { cursor: 0 });
+        push("input", &|a| {
+            a.screen = Screen::Input(InputState {
+                kind: InputKind::AgentPrompt,
+                title: "Run Claude".into(),
+                hint: "What should Claude do?".into(),
+                text: "word ".repeat(80),
+                multiline: true,
+                error: Some("Type something first.".into()),
+            })
+        });
+        push("select", &|a| {
+            a.screen = Screen::Select(SelectState {
+                task: "fdz-71".into(),
+                number: "71".into(),
+                items: (0..6)
+                    .map(|i| SelectItem {
+                        repo_id: i,
+                        name: format!("project-{i}"),
+                        prefix: Some("fdz".into()),
+                        checked: i % 2 == 0,
+                    })
+                    .collect(),
+                cursor: 1,
+                error: Some("Select at least one project.".into()),
+            })
+        });
+        push("confirm", &|a| {
+            a.screen = Screen::Confirm(ConfirmState {
+                title: "Claude Project Setup".into(),
+                lines: vec!["Claude will prepare this repository. ".repeat(6); 3],
+                action: ConfirmAction::Job(JobSpec::Setup),
+            })
+        });
+        push("paths", &|a| {
+            a.screen = Screen::Paths(PathsForm {
+                main_dir: "C:/Users/someone/a/very/long/path/to/main/repositories".repeat(2),
+                working_dir: "/b".into(),
+                auto_update: true,
+                offline: false,
+                field: 0,
+                first_run: true,
+                error: Some("The working directory cannot be inside a main repository.".into()),
+            })
+        });
+        push("help", &|a| a.screen = Screen::Help);
+        push("history", &|a| {
+            a.screen = Screen::History(HistoryState {
+                tasks: vec![],
+                cursor: 0,
+                only_current: true,
+            })
+        });
+        push("viewer", &|a| {
+            a.screen = Screen::Viewer(ViewerState {
+                title: "report.md".into(),
+                lines: vec!["line of the report ".repeat(30); 50],
+                scroll: 3,
+                max_scroll: std::cell::Cell::new(0),
+                from_history: true,
+            })
+        });
+        push("busy", &|a| {
+            a.start_busy("Claude task");
+            a.push_busy_line("Task #1".into());
+        });
+        push("result", &|a| {
+            a.screen = Screen::Result(ResultState {
+                title: "Ship".into(),
+                ok: true,
+                lines: (0..40).map(|i| format!("line {i}")).collect(),
+                scroll: 2,
+                report: Some("r.md".into()),
+            })
+        });
+        out
+    }
+
+    fn buffer(a: &App, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| render(f, a)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn every_screen_is_opaque_and_survives_every_size() {
+        for (name, a) in every_screen() {
+            for (w, h) in [
+                (200, 60),
+                (120, 40),
+                (100, 30),
+                (80, 24),
+                (60, 20),
+                (50, 14),
+                (40, 10),
+                (30, 8),
+                (29, 8),
+                (20, 5),
+                (1, 1),
+            ] {
+                let buf = buffer(&a, w, h);
+                for y in 0..h {
+                    for x in 0..w {
+                        let bg = buf[(x, y)].bg;
+                        assert!(
+                            bg != ratatui::style::Color::Reset,
+                            "{name} {w}x{h}: transparent cell at {x},{y}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_footer_never_cuts_a_shortcut_and_always_keeps_help_and_quit() {
+        let a = app();
+        for (w, h) in [
+            (200, 40),
+            (120, 30),
+            (100, 30),
+            (80, 24),
+            (60, 20),
+            (40, 12),
+            (30, 8),
+        ] {
+            let s = draw(&a, w, h);
+            let last_rows: Vec<&str> = s.lines().rev().take(3).collect();
+            let footer = last_rows.join("\n");
+            assert!(footer.contains("quit"), "{w}x{h}: no quit in\n{footer}");
+            assert!(footer.contains("help"), "{w}x{h}: no help in\n{footer}");
+            // a clipped hint would end the line in the middle of a word; the packer drops whole hints
+            for row in last_rows {
+                let trimmed = row.trim_end();
+                assert!(
+                    !trimmed.ends_with(" Es")
+                        && !trimmed.ends_with(" qui")
+                        && !trimmed.ends_with(" he"),
+                    "{w}x{h}: clipped footer {trimmed:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dialogs_stay_inside_small_terminals_and_keep_their_hints() {
+        for (name, a) in every_screen() {
+            if !matches!(name, "picker" | "input" | "select" | "confirm" | "paths") {
+                continue;
+            }
+            for (w, h) in [(80, 24), (50, 14), (40, 10), (30, 8)] {
+                let s = draw(&a, w, h);
+                assert!(s.contains("Esc"), "{name} {w}x{h}: lost the way out\n{s}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_launch_dialog_names_both_directories_and_shows_the_error() {
+        let (_, a) = every_screen()
+            .into_iter()
+            .find(|(n, _)| *n == "paths")
+            .unwrap();
+        for (w, h) in [(100, 30), (80, 24)] {
+            let s = draw(&a, w, h);
+            for needle in [
+                "Welcome to WORK",
+                "Main repositories",
+                "Working directories",
+                "Update on startup",
+                "cannot be inside",
+                "save",
+            ] {
+                assert!(s.contains(needle), "{w}x{h}: missing {needle:?}\n{s}");
+            }
+        }
+    }
 }
