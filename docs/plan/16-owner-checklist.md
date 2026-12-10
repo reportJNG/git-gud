@@ -76,3 +76,16 @@ Notes for the first run:
 ## E. Evidence log
 
 _Add dated lines here as checks pass or fail._
+
+## Added by the Claude / TUI / workspaces upgrade (ADR-003)
+
+Checks that were **not** run by the agent and need a person:
+
+- [ ] Open `work` in a real terminal on **Windows** and **Linux**: resize the window, press every shortcut in the legend, quit with `Q`, and confirm the terminal is normal afterwards (also after Ctrl+C during a job and after `3`/`1`/`4` return from the plain terminal).
+- [ ] First launch with an empty `~/.work`: the directories form appears, Enter accepts the defaults, main repositories are cloned/updated, the header shows the result.
+- [ ] `2` with the real Claude: the report appears under `<repo>/.work/history/`, `H` lists it and opens it, the Arabic summary reads naturally.
+- [ ] `5` (Claude Project Setup) on two or three real repositories, including one missing locally; confirm no commits, no `.env` change and a sensible `.work/environment.md`; then change a lockfile and check the "dependencies changed: press 6" notice.
+- [ ] `work rebase` on a real pull-request branch with a conflict (the real tool-permission patterns are the Claude CLI's own).
+- [ ] `N` with `fdz-71` across several real projects, `R`, `M`, `D` (including a dirty worktree and an unmerged branch).
+- [ ] Linux: `cargo test` (only a type-check was done), `musl` release build with the bundled SQLite, `scripts/install.sh`.
+- [ ] Windows MSVC release build and `scripts/install.ps1`; the Claude CLI as a `.cmd` shim (set `claude.executable` to the real `claude.exe`).

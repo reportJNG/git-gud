@@ -710,7 +710,8 @@ pub fn run(cfg: &Config, initial: Option<i64>) -> Result<u8> {
     let _guard = TerminalGuard;
 
     if !first_run {
-        // initialise and update the main repositories in the background; the UI is usable at once
+        // initialise and update the main repositories first (Esc skips the rest); one failing
+        // repository never stops the others
         app.start_busy("Main repositories");
         start_job(JobSpec::Startup, &mut app, &ctx, &mut state);
     }
